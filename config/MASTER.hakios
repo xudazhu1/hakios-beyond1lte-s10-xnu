@@ -1,0 +1,70 @@
+#
+# The HakiOS drivers of this build, made by tools/hakios-config.py kernel from .config.
+# Not part of the patch: xnu/export.sh leaves it out, and every `make kernel` makes it again.
+#
+#  HAKIOS_DRIVERS = [ hakios_cs47l93 hakios_cs35l40 hakios_cs35l40_abox hakios_bcm4361_bt hakios_exynos_dpu hakios_mali hakios_exynos_keys hakios_s6sy761 hakios_battery hakios_perfctl hakios_exynos_cpufreq hakios_max77705 hakios_exynos_hsi2c hakios_exynos_spi hakios_exynos_acpm hakios_exynos_9820_cpu hakios_ufs hakios_exynos_sd hakios_usb_gadget hakios_exynos_usb hakios_wifi_sta hakios_exynos9820_pcie hakios_brcmfmac ]
+#
+options		HAKIOS_ADSP              # the audio DSP started and linked (adsp=1,        # <hakios_adsp>
+options		HAKIOS_SPEAKER           # the two speaker amplifiers on I2C, and their     # <hakios_speaker>
+options		HAKIOS_GUARD             # the speakers' guard: what the samples go         # <hakios_guard>
+options		HAKIOS_SOUND             # the speakers playing (sound=N): what the DSP's   # <hakios_sound>
+options		HAKIOS_MAX98512          # the Galaxy S9's two speaker amplifiers           # <hakios_max98512>
+options		HAKIOS_EXYNOS_ABOX       # the Galaxy S9's speaker path through ABOX,       # <hakios_exynos_abox>
+options		HAKIOS_CS47L93           # the Galaxy S9's audio codec, a Cirrus CS47L93    # <hakios_cs47l93>
+options		HAKIOS_CS35L40           # the Galaxy S10's two speaker amplifiers, Cirrus  # <hakios_cs35l40>
+options		HAKIOS_CS35L40_ABOX      # the 9820's ABOX: UAIF1 (DSP_A, master) to the    # <hakios_cs35l40_abox>
+options		HAKIOS_BT                # the Bluetooth half of the WCN6750: step one, a   # <hakios_bt>
+options		HAKIOS_BCM4361_BT        # the Galaxy S9's Bluetooth: the BCM4361's         # <hakios_bcm4361_bt>
+options		HAKIOS_CAMERA            # the cameras (cam=N): the sensors on the CCI bus  # <hakios_camera>
+options		HAKIOS_TORCH             # the flashlight: the flash LED module of the      # <hakios_torch>
+options		HAKIOS_S2MPB02_TORCH     # the Galaxy S9's flashlight: the S2MPB02's flash  # <hakios_s2mpb02_torch>
+options		HAKIOS_EXYNOS_CAMERA     # the Galaxy S9's front camera, stages 1 to 3      # <hakios_exynos_camera>
+options		HAKIOS_EXYNOS_IRIS       # the Galaxy S9's iris camera (iris_s9=N): the     # <hakios_exynos_iris>
+options		HAKIOS_SOCINFO           # the chip's identity from the firmware's shared   # <hakios_socinfo>
+options		HAKIOS_EXYNOS_DPU        # the Galaxy S9's display controller as the        # <hakios_exynos_dpu>
+options		HAKIOS_S6E3HA8           # the Galaxy S9's panel brightness through         # <hakios_s6e3ha8>
+options		HAKIOS_LGA_DPU           # the Pixel 10's frame kicker: a frame of the      # <hakios_lga_dpu>
+options		HAKIOS_ADRENO            # the Adreno 642L of the SC7280 woken step by      # <hakios_adreno>
+options		HAKIOS_MALI              # the Galaxy S9's Mali-G72 MP18 (Exynos 9810)      # <hakios_mali>
+options		HAKIOS_HAPTIC            # the vibration motor: an Awinic AW86927 driving   # <hakios_haptic>
+options		HAKIOS_GOODIX            # the touch screen: a Goodix GT9916 ("Berlin-D")   # <hakios_goodix>
+options		HAKIOS_BUTTONS           # the power and volume keys, read from the PMIC    # <hakios_buttons>
+options		HAKIOS_EXYNOS_KEYS       # the Galaxy S9's power, volume and Bixby keys,    # <hakios_exynos_keys>
+options		HAKIOS_S6SY761           # the Galaxy S9's touch screen: a Samsung S6SY761  # <hakios_s6sy761>
+options		HAKIOS_SSP               # the Galaxy S9's sensors behind its sensor hub,   # <hakios_ssp>
+options		HAKIOS_EXYNOS_MFC        # the Exynos 9810's hardware video decoder, MFC    # <hakios_exynos_mfc>
+options		HAKIOS_M2M_SCALER        # the memory-to-memory scaler and colour-space     # <hakios_m2m_scaler>
+options		HAKIOS_QMI               # QMI messages over the IPC router: how the Wi-Fi  # <hakios_qmi>
+options		HAKIOS_MODEM             # the modem (modem=1): started, its file systems   # <hakios_modem>
+options		HAKIOS_SHANNON           # the Galaxy S9's own modem, the Shannon CP        # <hakios_shannon>
+options		HAKIOS_BATTERY           # the battery: kern.hakios.battery_*, and          # <hakios_battery>
+options		HAKIOS_CPUFREQ           # the clock of the cores the kernel runs on        # <hakios_cpufreq>
+options		HAKIOS_PERFCTL           # counts what user space tells the scheduler       # <hakios_perfctl>
+options		HAKIOS_THERMAL           # the SoC's temperature sensors (thermal=1):       # <hakios_thermal>
+options		HAKIOS_PMIC              # the blocks of the power-management chips the     # <hakios_pmic>
+options		HAKIOS_S2MPS18_RTC       # the Galaxy S9's real-time clock, the S2MPS18     # <hakios_s2mps18_rtc>
+options		HAKIOS_BATTGUARD         # the run handed back to the loader before the     # <hakios_battguard>
+options		HAKIOS_EXYNOS_CPUFREQ    # the Galaxy S9's CPU frequency governor           # <hakios_exynos_cpufreq>
+options		HAKIOS_MAX77705          # the Galaxy S9's battery: the fuel gauge and      # <hakios_max77705>
+options		HAKIOS_EXYNOS_TMU        # the Galaxy S9's temperatures: the Exynos 9810's  # <hakios_exynos_tmu>
+options		HAKIOS_EXYNOS_POWEROFF   # the Galaxy S9 powered off: PS_HOLD let go in     # <hakios_exynos_poweroff>
+options		HAKIOS_EXYNOS_HSI2C      # an Exynos 9810 HSI2C (the I2C master of a USI    # <hakios_exynos_hsi2c>
+options		HAKIOS_EXYNOS_SPI        # an Exynos 9810 SPI master (the SPI of a USI      # <hakios_exynos_spi>
+options		HAKIOS_EXYNOS_ACPM       # the Exynos 9810's power processor asked through  # <hakios_exynos_acpm>
+options		HAKIOS_EXYNOS_TEE        # the Galaxy S9's secure OS asked whether it is    # <hakios_exynos_tee>
+options		HAKIOS_EXYNOS_9820_CPU   # the Exynos 9820's per-core PMU fields before     # <hakios_exynos_9820_cpu>
+options		HAKIOS_EXYNOS_M3         # the Galaxy S9's big cores (four Exynos M3s):     # <hakios_exynos_m3>
+options		HAKIOS_SOC_RUNTIME       # pick the SoC's numbers at boot, by its chip id,  # <hakios_soc_runtime>
+options		HAKIOS_UFS               # the phone's UFS flash: a block device for each   # <hakios_ufs>
+options		HAKIOS_EXYNOS_SD         # the Galaxy S9's microSD slot (dwmmc2), read      # <hakios_exynos_sd>
+options		HAKIOS_USB_GADGET        # a USB device link for phones with a DesignWare   # <hakios_usb_gadget>
+options		HAKIOS_EXYNOS_USB        # the Galaxy S9's USB port, the SoC's half for     # <hakios_exynos_usb>
+options		HAKIOS_VIRTIO_SOUND      # QEMU's virtio sound device as the player of      # <hakios_virtio_sound>
+options		HAKIOS_VIRTIO_INPUT      # QEMU's virtio tablet and keyboard as the touch   # <hakios_virtio_input>
+options		HAKIOS_VIRTIO_NET        # QEMU's virtio network device as the link behind  # <hakios_virtio_net>
+options		HAKIOS_VIRTIO_BLK        # a disk image of the host as /dev/rvblk0          # <hakios_virtio_blk>
+options		HAKIOS_WIFI              # Wi-Fi of the WCN6750 (wifi=1, wifi_step=N): the  # <hakios_wifi>
+options		HAKIOS_WIFI_STA          # the station and the Apple80211 surface Darwin's  # <hakios_wifi_sta>
+options		HAKIOS_EXYNOS_PCIE       # the Galaxy S9's Wi-Fi, stage 1: the Exynos       # <hakios_exynos_pcie>
+options		HAKIOS_EXYNOS9820_PCIE   # the Galaxy S10's Wi-Fi, stage 1 (beyond1lte,     # <hakios_exynos9820_pcie>
+options		HAKIOS_BRCMFMAC          # the Galaxy S9's Wi-Fi, stage 2: Linux's          # <hakios_brcmfmac>
