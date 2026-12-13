@@ -126,9 +126,10 @@ io_map(
 		}
 
 		kmem_alloc(unmappable ? kernel_map : io_submap,
-		    &start, alloc_size + PAGE_SIZE, kmaflags, VM_KERN_MEMORY_IOKIT);
-		/* The S10's 16 KiB page tables write a whole group of four PTEs: the mapping must start on a page. */
-		start = round_page(start);
+		    &start, alloc_size + 0x4000, kmaflags, VM_KERN_MEMORY_IOKIT);
+		/* The S10's 16 KiB page tables write a whole group of four PTEs: the mapping must start on a page.
+		 * PAGE_SIZE is 4 KiB here, so align to the 16 KiB the page tables actually use. */
+		start = (start + 0x3fff) & ~(vm_offset_t)0x3fff;
 		pmap_map(start, phys_addr, phys_addr + alloc_size, prot, flags);
 	}
 	return start + start_offset;
