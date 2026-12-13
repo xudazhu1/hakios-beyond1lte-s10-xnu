@@ -2,7 +2,7 @@
 # The HakiOS drivers of this build, made by tools/hakios-config.py kernel from .config.
 # Not part of the patch: xnu/export.sh leaves it out, and every `make kernel` makes it again.
 #
-#  HAKIOS_DRIVERS = [ hakios_cs47l93 hakios_cs35l40 hakios_cs35l40_abox hakios_bcm4361_bt hakios_exynos_dpu hakios_mali hakios_exynos_keys hakios_s6sy761 hakios_battery hakios_perfctl hakios_exynos_cpufreq hakios_max77705 hakios_exynos_hsi2c hakios_exynos_spi hakios_exynos_acpm hakios_exynos_9820_cpu hakios_ufs hakios_exynos_sd hakios_usb_gadget hakios_exynos_usb hakios_wifi_sta hakios_exynos9820_pcie hakios_brcmfmac ]
+#  HAKIOS_DRIVERS = [ hakios_cs47l93 hakios_cs35l40 hakios_cs35l40_abox hakios_bcm4361_bt hakios_exynos_dpu hakios_mali hakios_exynos_keys hakios_s6sy761 hakios_ssp9820 hakios_battery hakios_perfctl hakios_exynos_cpufreq hakios_max77705 hakios_exynos_hsi2c hakios_exynos_spi hakios_exynos_acpm hakios_exynos_9820_cpu hakios_ufs hakios_exynos_sd hakios_usb_gadget hakios_exynos_usb hakios_wifi_sta hakios_exynos9820_pcie hakios_brcmfmac ]
 #
 options		HAKIOS_ADSP              # the audio DSP started and linked (adsp=1,        # <hakios_adsp>
 options		HAKIOS_SPEAKER           # the two speaker amplifiers on I2C, and their     # <hakios_speaker>
@@ -32,6 +32,7 @@ options		HAKIOS_BUTTONS           # the power and volume keys, read from the PMI
 options		HAKIOS_EXYNOS_KEYS       # the Galaxy S9's power, volume and Bixby keys,    # <hakios_exynos_keys>
 options		HAKIOS_S6SY761           # the Galaxy S9's touch screen: a Samsung S6SY761  # <hakios_s6sy761>
 options		HAKIOS_SSP               # the Galaxy S9's sensors behind its sensor hub,   # <hakios_ssp>
+options		HAKIOS_SSP9820           # the Galaxy S10's sensor hub: the same BCM4775    # <hakios_ssp9820>
 options		HAKIOS_EXYNOS_MFC        # the Exynos 9810's hardware video decoder, MFC    # <hakios_exynos_mfc>
 options		HAKIOS_M2M_SCALER        # the memory-to-memory scaler and colour-space     # <hakios_m2m_scaler>
 options		HAKIOS_QMI               # QMI messages over the IPC router: how the Wi-Fi  # <hakios_qmi>

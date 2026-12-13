@@ -164,6 +164,7 @@ bsd/dev/hakios.buttons.c                 optional hakios_buttons
 bsd/dev/hakios.exynos_keys.c             optional hakios_exynos_keys
 bsd/dev/hakios.s6sy761.c                 optional hakios_s6sy761
 bsd/dev/hakios.ssp.c                     optional hakios_ssp
+bsd/dev/hakios.ssp9820.c                 optional hakios_ssp9820
 bsd/dev/hakios.exynos_mfc.c              optional hakios_exynos_mfc
 bsd/dev/hakios.qmi.c                     optional hakios_qmi
 bsd/dev/hakios.mpss.c                    optional hakios_modem
