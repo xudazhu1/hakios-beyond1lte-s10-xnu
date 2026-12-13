@@ -6785,7 +6785,12 @@ pmap_expand(
 				pmap_init_pte_page(pmap, (pt_entry_t *) tt_p, v, ttlevel + 1, FALSE);
 				pa = kvtophys_nofail((vm_offset_t)tt_p);
 				tte_p = pmap_ttne(pmap, ttlevel, v);
-				*tte_p = (pa & ARM_TTE_TABLE_MASK) | ARM_TTE_TYPE_TABLE | ARM_TTE_VALID;
+				/*
+				 * A 16 KiB page holds four 4 KiB page tables when PAGE_SIZE > pmap_page_size (the S10).
+				 * Link the sub-table actually allocated: masking with the compiled ARM_TTE_TABLE_MASK
+				 * (16 KiB here) would point every level at the page's first 4 KiB table.
+				 */
+				*tte_p = (pa & ~(vm_offset_t)(pt_attr_page_size(pt_attr) - 1)) | ARM_TTE_TYPE_TABLE | ARM_TTE_VALID;
 				PMAP_TRACE(4 + ttlevel, PMAP_CODE(PMAP__TTE), VM_KERNEL_ADDRHIDE(pmap), VM_KERNEL_ADDRHIDE(v & ~pt_attr_ln_offmask(pt_attr, ttlevel)),
 				    VM_KERNEL_ADDRHIDE((v & ~pt_attr_ln_offmask(pt_attr, ttlevel)) + pt_attr_ln_size(pt_attr, ttlevel)), *tte_p);
 				pa = 0x0ULL;
