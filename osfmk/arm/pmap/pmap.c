@@ -621,8 +621,22 @@ write_pte_fast(pt_entry_t *ptep, pt_entry_t pte)
 	__unreachable_ok_push
 	if (TEST_PAGE_RATIO_4) {
 		if (((uintptr_t)ptep) & 0x1f) {
-			panic("%s: PTE write is unaligned, ptep=%p, pte=%p",
-			    __func__, ptep, (void*)pte);
+			/*
+			 * 16 KiB pages whose group of four PTEs is not 32-byte aligned (the S10's page tables are
+			 * like this): write the four entries one at a time instead of panicking.
+			 */
+			if ((pte & ~ARM_PTE_COMPRESSED_MASK) == ARM_PTE_EMPTY) {
+				*ptep = pte;
+				*(ptep + 1) = pte;
+				*(ptep + 2) = pte;
+				*(ptep + 3) = pte;
+			} else {
+				*ptep = pte;
+				*(ptep + 1) = pte | 0x1000;
+				*(ptep + 2) = pte | 0x2000;
+				*(ptep + 3) = pte | 0x3000;
+			}
+			return;
 		}
 
 		if ((pte & ~ARM_PTE_COMPRESSED_MASK) == ARM_PTE_EMPTY) {
