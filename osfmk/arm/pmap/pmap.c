@@ -623,8 +623,14 @@ write_pte_fast(pt_entry_t *ptep, pt_entry_t pte)
 		if (((uintptr_t)ptep) & 0x1f) {
 			/*
 			 * 16 KiB pages whose group of four PTEs is not 32-byte aligned (the S10's page tables are
-			 * like this): write the four entries one at a time instead of panicking.
+			 * like this), and the page itself may sit in the middle of such a group (ml_io_map hands
+			 * back 4 KiB-aligned addresses). Align down to the group and step the physical address back
+			 * the same number of 4 KiB pages, then write the four entries.
 			 */
+			unsigned int off = (unsigned int)(((uintptr_t)ptep >> 3) & 3);
+
+			ptep -= off;
+			pte -= (pt_entry_t)off << 12;
 			if ((pte & ~ARM_PTE_COMPRESSED_MASK) == ARM_PTE_EMPTY) {
 				*ptep = pte;
 				*(ptep + 1) = pte;
