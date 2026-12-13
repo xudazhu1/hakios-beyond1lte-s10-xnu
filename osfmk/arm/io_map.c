@@ -102,8 +102,8 @@ io_map(
 		/*
 		 * VM is not initialized.  Grab memory.
 		 */
-		start = virtual_space_start;
-		virtual_space_start += round_page(size);
+		start = round_page(virtual_space_start);
+		virtual_space_start = start + round_page(size);
 
 		assert(flags == VM_WIMG_WCOMB || flags == VM_WIMG_IO);
 
@@ -126,7 +126,9 @@ io_map(
 		}
 
 		kmem_alloc(unmappable ? kernel_map : io_submap,
-		    &start, alloc_size, kmaflags, VM_KERN_MEMORY_IOKIT);
+		    &start, alloc_size + PAGE_SIZE, kmaflags, VM_KERN_MEMORY_IOKIT);
+		/* The S10's 16 KiB page tables write a whole group of four PTEs: the mapping must start on a page. */
+		start = round_page(start);
 		pmap_map(start, phys_addr, phys_addr + alloc_size, prot, flags);
 	}
 	return start + start_offset;
