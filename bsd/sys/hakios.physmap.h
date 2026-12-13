@@ -24,5 +24,9 @@ vm_offset_t hakios_physmap_wc(uint64_t pa, uint64_t bytes);
 extern "C"
 #endif
 vm_offset_t hakios_physmap_cached(uint64_t pa, uint64_t bytes);
+#ifdef __cplusplus
+extern "C"
+#endif
+vm_offset_t hakios_physmap_io(uint64_t pa, uint64_t bytes);
 
 #endif /* _SYS_HAKIOS_PHYSMAP_H_ */
