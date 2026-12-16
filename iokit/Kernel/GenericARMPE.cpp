@@ -11,6 +11,7 @@ extern "C" {
 #include <pexpert/pexpert.h>
 #include <pexpert/arm64/board_config.h>
 #include <kern/cpu_number.h>
+#include <sys/errno.h>
 }
 #include <machine/machine_routines.h>
 #include <IOKit/IOPlatformExpert.h>
@@ -208,6 +209,7 @@ GenericARMCPU::getCPUName(void)
  * CPU_ON takes at boot (milliseconds); the screen-on does not wait for them.
  */
 extern "C" int hakios_s6e3ha8_power(bool on);
+extern "C" int hakios_s6e3ha9_power(bool on);
 extern "C" bool psci_smp_cpu_is_loaders(int cpu);
 extern "C" uint32_t hakios_cpu_exit_mask;       /* osfmk/arm/cpu_common.c: the cores ml_cpu_can_exit() lets go */
 extern "C" uint32_t gic_v3_spi_move(int from_cpu, int to_cpu);  /* osfmk/arm64/gic_v3_irq.c: its devices' interrupts */
@@ -288,6 +290,9 @@ hakios_display_power(int on)
 	    gPanelSleep ? "; panel_sleep=1" : "", gSleepCores ? "; sleep_cores=" : "");
 	if (gPanelSleep) {
 		int error = hakios_s6e3ha8_power(on);
+		if (error == ENODEV) {
+			error = hakios_s6e3ha9_power(on);
+		}
 
 		if (error != 0) {
 			IOLog("GenericARMPE: panel_sleep: the panel says %d\n", error);
