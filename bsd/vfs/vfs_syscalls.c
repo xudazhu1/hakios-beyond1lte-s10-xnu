@@ -8578,6 +8578,191 @@ out1:
  * Helper function for doing clones. The caller is expected to provide an
  * iocounted source vnode and release it.
  */
+/*
+ * Fallback for clonefile(2) on filesystems without VNOP_CLONEFILE (e.g. HFS+ /private/var on HakiOS):
+ * transparently copies regular files, symlinks, and directory trees so iOS 16.5 installd/installcoordinationd work.
+ */
+static int
+hakios_clonefile_fallback(vnode_t fvp, vnode_t tdvp, vnode_t *tvpp,
+    struct componentname *cnp, struct vnode_attr *nvap, vfs_context_t ctx, int depth)
+{
+	enum vtype vt = vnode_vtype(fvp);
+	int error = 0;
+
+	if (depth > 32) {
+		return ELOOP;
+	}
+	*tvpp = NULLVP;
+
+	if (vt == VREG) {
+		error = VNOP_CREATE(tdvp, tvpp, cnp, nvap, ctx);
+		if (error != 0 || *tvpp == NULLVP) {
+			return error ? error : EIO;
+		}
+		char *buf = kalloc_data(16384, Z_WAITOK);
+		if (buf == NULL) {
+			return ENOMEM;
+		}
+		off_t off = 0;
+		proc_t p = vfs_context_proc(ctx);
+		kauth_cred_t cred = vfs_context_ucred(ctx);
+		for (;;) {
+			int resid = 0;
+			error = vn_rdwr(UIO_READ, fvp, buf, 16384, off, UIO_SYSSPACE, 0, cred, &resid, p);
+			if (error != 0) {
+				break;
+			}
+			int got = 16384 - resid;
+			if (got <= 0) {
+				break;
+			}
+			error = vn_rdwr(UIO_WRITE, *tvpp, buf, got, off, UIO_SYSSPACE, 0, cred, NULL, p);
+			if (error != 0) {
+				break;
+			}
+			off += got;
+		}
+		kfree_data(buf, 16384);
+		return error;
+	}
+
+	if (vt == VLNK) {
+		char *lbuf = kalloc_data(MAXPATHLEN, Z_WAITOK);
+		if (lbuf == NULL) {
+			return ENOMEM;
+		}
+		uio_t auio = uio_create(1, 0, UIO_SYSSPACE, UIO_READ);
+		if (auio == NULL) {
+			kfree_data(lbuf, MAXPATHLEN);
+			return ENOMEM;
+		}
+		uio_addiov(auio, CAST_USER_ADDR_T(lbuf), MAXPATHLEN - 1);
+		error = VNOP_READLINK(fvp, auio, ctx);
+		if (error == 0) {
+			size_t len = (size_t)(MAXPATHLEN - 1) - (size_t)uio_resid(auio);
+			lbuf[len] = '\0';
+			error = VNOP_SYMLINK(tdvp, tvpp, cnp, nvap, lbuf, ctx);
+		}
+		uio_free(auio);
+		kfree_data(lbuf, MAXPATHLEN);
+		return error;
+	}
+
+	if (vt == VDIR) {
+		error = VNOP_MKDIR(tdvp, tvpp, cnp, nvap, ctx);
+		if (error != 0 || *tvpp == NULLVP) {
+			return error ? error : EIO;
+		}
+		char *dbuf = kalloc_data(8192, Z_WAITOK);
+		if (dbuf == NULL) {
+			return ENOMEM;
+		}
+		uio_t duio = uio_create(1, 0, UIO_SYSSPACE, UIO_READ);
+		if (duio == NULL) {
+			kfree_data(dbuf, 8192);
+			return ENOMEM;
+		}
+		off_t doff = 0;
+		int eofflag = 0;
+		while (!eofflag) {
+			uio_reset(duio, doff, UIO_SYSSPACE, UIO_READ);
+			uio_addiov(duio, CAST_USER_ADDR_T(dbuf), 8192);
+			int numdirent = 0;
+			error = VNOP_READDIR(fvp, duio, 0, &eofflag, &numdirent, ctx);
+			if (error != 0) {
+				break;
+			}
+			doff = uio_offset(duio);
+			size_t got = 8192 - (size_t)uio_resid(duio);
+			if (got == 0) {
+				break;
+			}
+			size_t pos = 0;
+			while (pos + sizeof(struct dirent) - MAXNAMLEN <= got) {
+				struct dirent *de = (struct dirent *)(dbuf + pos);
+				if (de->d_reclen == 0 || pos + de->d_reclen > got) {
+					break;
+				}
+				pos += de->d_reclen;
+				if (de->d_ino == 0 || de->d_namlen == 0) {
+					continue;
+				}
+				if ((de->d_namlen == 1 && de->d_name[0] == '.') ||
+				    (de->d_namlen == 2 && de->d_name[0] == '.' && de->d_name[1] == '.')) {
+					continue;
+				}
+				char cname[MAXNAMLEN + 1];
+				size_t clen = de->d_namlen < MAXNAMLEN ? de->d_namlen : MAXNAMLEN;
+				memcpy(cname, de->d_name, clen);
+				cname[clen] = '\0';
+
+				struct componentname lcn;
+				memset(&lcn, 0, sizeof(lcn));
+				lcn.cn_nameiop = LOOKUP;
+				lcn.cn_pnbuf = cname;
+				lcn.cn_pnlen = (int)(clen + 1);
+				lcn.cn_nameptr = cname;
+				lcn.cn_namelen = (int)clen;
+
+				vnode_t child_src = NULLVP;
+				error = VNOP_LOOKUP(fvp, &child_src, &lcn, ctx);
+				if (error != 0 || child_src == NULLVP) {
+					break;
+				}
+
+				struct vnode_attr cva, cnva;
+				VATTR_INIT(&cva);
+				VATTR_WANTED(&cva, va_uid);
+				VATTR_WANTED(&cva, va_gid);
+				VATTR_WANTED(&cva, va_mode);
+				(void)vnode_getattr(child_src, &cva, ctx);
+
+				VATTR_INIT(&cnva);
+				VATTR_SET(&cnva, va_type, vnode_vtype(child_src));
+				if (VATTR_IS_SUPPORTED(&cva, va_mode)) {
+					VATTR_SET(&cnva, va_mode, cva.va_mode);
+				} else {
+					VATTR_SET(&cnva, va_mode, vnode_vtype(child_src) == VDIR ? 0755 : 0644);
+				}
+				if (vfs_context_issuser(ctx)) {
+					if (VATTR_IS_SUPPORTED(&cva, va_uid)) {
+						VATTR_SET(&cnva, va_uid, cva.va_uid);
+					}
+					if (VATTR_IS_SUPPORTED(&cva, va_gid)) {
+						VATTR_SET(&cnva, va_gid, cva.va_gid);
+					}
+				}
+
+				struct componentname ccn;
+				memset(&ccn, 0, sizeof(ccn));
+				ccn.cn_nameiop = CREATE;
+				ccn.cn_pnbuf = cname;
+				ccn.cn_pnlen = (int)(clen + 1);
+				ccn.cn_nameptr = cname;
+				ccn.cn_namelen = (int)clen;
+
+				vnode_t child_dst = NULLVP;
+				error = hakios_clonefile_fallback(child_src, *tvpp, &child_dst, &ccn, &cnva, ctx, depth + 1);
+				if (child_dst != NULLVP) {
+					vnode_put(child_dst);
+				}
+				vnode_put(child_src);
+				if (error != 0) {
+					break;
+				}
+			}
+			if (error != 0) {
+				break;
+			}
+		}
+		uio_free(duio);
+		kfree_data(dbuf, 8192);
+		return error;
+	}
+
+	return ENOTSUP;
+}
+
 static int
 clonefile_internal(vnode_t fvp, boolean_t data_read_authorised, int dst_dirfd,
     user_addr_t dst, uint32_t flags, vfs_context_t ctx)
@@ -8728,6 +8913,9 @@ clonefile_internal(vnode_t fvp, boolean_t data_read_authorised, int dst_dirfd,
 #endif
 
 	error = VNOP_CLONEFILE(fvp, tdvp, &tvp, cnp, &nva, vnop_flags, ctx);
+	if (error == ENOTSUP) {
+		error = hakios_clonefile_fallback(fvp, tdvp, &tvp, cnp, &nva, ctx, 0);
+	}
 
 	if (!error && tvp) {
 		int     update_flags = 0;
