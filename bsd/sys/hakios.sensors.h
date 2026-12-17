@@ -38,6 +38,13 @@ struct hakios_sensor_sample {
 	int32_t v[4];
 };
 
+struct hakios_sensor_rate {
+	uint32_t type;                  /* HAKIOS_SENSOR_* */
+	uint32_t period_ms;
+};
+#define HAKIOS_SENSOR_RATE_OFF  0
+#define HAKIOS_SENSOR_RATE_BOOT 0xffffffffu
+
 #ifdef KERNEL
 void hakios_ssp_init(void);             /* boot-arg shub=N on the Galaxy S9: its sensor hub (also in sys/hakios.input.h) */
 void hakios_ssp_console(const char *arg); /* the USB console's "sensors" (hakios.dwc3.c) */
