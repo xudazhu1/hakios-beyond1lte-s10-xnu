@@ -994,6 +994,10 @@ bsd_init(void)
 		hakios_version_init();         /* kern.hakios.version, and the version in the boot log */
 		hakios_input_init();           /* /dev/hakios-touch */
 		hakios_audio_init();           /* /dev/hakios-audio */
+		{
+			extern void hakios_usb_mux_dev_init(void);
+			hakios_usb_mux_dev_init();     /* /dev/hakios-usbmux */
+		}
 		hakios_virtio_blk_init();      /* /dev/rvblk0, a disk image of the host (QEMU) */
 		{
 			extern void hakios_vgpu3d_init(void);
