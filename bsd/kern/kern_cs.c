@@ -301,7 +301,15 @@ cs_invalid_page(addr64_t vaddr, boolean_t *cs_killed)
 		retval = 1;
 		proc_csflags_update(p, flags);
 	} else {
-		if (flags & CS_VALID) {
+		boolean_t keep_valid = FALSE;
+#if CONFIG_MACF
+		extern int minimac_security_level(void);
+		if (!send_kill && (flags & (CS_KILL | CS_HARD | CS_ENFORCEMENT)) == 0 &&
+		    minimac_security_level() != 2) {
+			keep_valid = TRUE;
+		}
+#endif
+		if ((flags & CS_VALID) && !keep_valid) {
 			flags &= ~CS_VALID;
 			cs_procs_invalidated++;
 			verbose = 1;

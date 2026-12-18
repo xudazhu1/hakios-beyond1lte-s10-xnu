@@ -1330,8 +1330,20 @@ parse_machfile(
 							if (cs_process_global_enforcement() ||
 							    (result->csflags & (CS_HARD | CS_KILL | CS_ENFORCEMENT))) {
 								ret = LOAD_FAILURE;
+								result->csflags &= ~CS_VALID;
 							}
-							result->csflags &= ~CS_VALID;
+#if CONFIG_MACF
+							else {
+								extern int minimac_security_level(void);
+								if (minimac_security_level() == 2) {
+									result->csflags &= ~CS_VALID;
+								}
+							}
+#else
+							else {
+								result->csflags &= ~CS_VALID;
+							}
+#endif
 						}
 						off += PAGE_SIZE;
 					}
