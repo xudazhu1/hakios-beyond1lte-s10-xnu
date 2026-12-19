@@ -53,6 +53,7 @@ extern void hakios_adreno_stop(void);
 extern void hakios_adreno_minute(void);
 extern void hakios_wifi_stop(void);
 extern void hakios_wifi_quiesce(void);
+extern void hakios_bcm4361_bt_quiesce(void);  /* drivers/bluetooth/bcm4361/hakios.bcm4361_bt.c: the S10's BCM4375 BT_EN low (gl885) */
 extern void hakios_adsp_stop(void);
 extern void hakios_adsp_quiesce(void);
 extern void hakios_mpss_stop(void);
@@ -660,6 +661,7 @@ loader_return(void)
 	hakios_ufs_quiesce();          /* this kernel's requests to the storage done, UEFI's list as it was, for the log */
 	hakios_adreno_quiesce();       /* the GPU block, if it was started, has tables in memory that is about to be reused */
 	hakios_wifi_quiesce();         /* the Wi-Fi DSP, if it still runs (a panic), is not left to itself */
+	hakios_bcm4361_bt_quiesce();   /* the S10's Bluetooth chip powered off (BT_EN low), so a restart comes up at 115200 (gl885) */
 	hakios_adsp_quiesce();         /* nor the audio DSP */
 	hakios_mpss_quiesce();         /* nor the modem */
 	hakios_ddr_quiesce();          /* and the vote for the memory's bandwidth taken away */
