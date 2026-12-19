@@ -102,6 +102,55 @@ static void AddPHandle( IORegistryEntry * regEntry );
 static void FreePhysicalMemory( vm_offset_t * range );
 static bool IODTMapInterruptsSharing( IORegistryEntry * regEntry, OSDictionary * allInts );
 
+/*
+ * iOS decides that a device is cellular from its device tree: MobileGestalt's HasBaseband,
+ * cellular-data and telephony (and with them Settings' Cellular pane, Control Center and the lock
+ * screen) look for IODeviceTree:/baseband.  The modem this port drives is not an Apple baseband on
+ * PCIe, so describe it by the two nodes iOS looks for (at the root and under /arm-io, as the
+ * OnePlus 8 port's cell_dt.cpp does); no driver matches on them.
+ */
+static void
+PublishBasebandNodes(void)
+{
+	static const char *const parents[] = { "/", "/arm-io" };
+
+	for (unsigned i = 0; i < sizeof(parents) / sizeof(parents[0]); i++) {
+		IORegistryEntry *parent = IORegistryEntry::fromPath(parents[i], gIODTPlane);
+		IORegistryEntry *entry;
+		OSData *name, *compatible;
+
+		if (parent == NULL) {
+			continue;
+		}
+		entry = parent->childFromPath("baseband", gIODTPlane);
+		if (entry != NULL) {
+			entry->release();
+			parent->release();
+			continue;
+		}
+		entry = new IORegistryEntry;
+		if (entry != NULL && entry->init()) {
+			entry->setName("baseband");
+			name = OSData::withBytes("baseband", sizeof("baseband"));
+			if (name != NULL) {
+				entry->setProperty("name", name);
+				entry->setProperty("device_type", name);
+				name->release();
+			}
+			compatible = OSData::withBytes("baseband,hackios", sizeof("baseband,hackios"));
+			if (compatible != NULL) {
+				entry->setProperty("compatible", compatible);
+				compatible->release();
+			}
+			entry->attachToParent(parent, gIODTPlane);
+		}
+		if (entry != NULL) {
+			entry->release();
+		}
+		parent->release();
+	}
+}
+
 // FIXME: Implementation of this function is hidden from the static analyzer.
 // The analyzer doesn't know that the registry holds retains, and gets confused
 // about releases after calls to 'attachToParent'.
@@ -284,6 +333,8 @@ IODeviceTreeAlloc( void * dtTop )
 		parent->setProperty( gIODTNWInterruptMappingKey,
 		    (OSObject *) gIODTNWInterruptMappingKey );
 	}
+
+	PublishBasebandNodes();
 
 	return parent;
 }
