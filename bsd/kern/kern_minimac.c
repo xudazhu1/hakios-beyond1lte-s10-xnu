@@ -293,6 +293,36 @@ minisandbox_container_path(user_addr_t arg)
 	return error;
 }
 
+/*
+ * Request 2, sandbox_check() of libsystem_sandbox (iOS 16.5): the argument begins with a pointer to the
+ * answer (64 bits: 0 "allowed", anything else "denied"), then the process asked about and the operation's
+ * name. No operation name asks "is this process sandboxed at all?". Everything goes on being told "no"
+ * (the answer left as it is) except the BlastDoor services asking about themselves: they check at their
+ * start and stop with a Swift fatal error on a "no" ("BlastDoor cannot run unsandboxed."), and imagent
+ * hands every received message to MessagesBlastDoorService to be unpacked: without this no SMS reaches
+ * Messages. Nothing here is sandboxed; like the rest of this file it is not a security mechanism.
+ */
+#define SANDBOX_SYSCALL_CHECK           2
+
+static int
+minisandbox_check(struct proc *p, user_addr_t arg)
+{
+	struct {
+		uint64_t answer, pid, operation;
+	} a;
+	uint64_t yes = 1;
+
+	if (strnstr(p->p_comm, "BlastDoo", sizeof(p->p_comm)) == NULL) {
+		return 0;
+	}
+	if (copyin(arg, &a, sizeof(a)) != 0 || a.operation != 0 || a.answer == 0 ||
+	    (pid_t)a.pid != proc_getpid(p)) {
+		return 0;
+	}
+	(void)copyout(&yes, (user_addr_t)a.answer, sizeof(yes));
+	return 0;
+}
+
 /* Which request numbers have been seen: one log line each, to learn what user space asks for. */
 static uint64_t minisandbox_seen;
 
@@ -302,10 +332,13 @@ minisandbox_policy_syscall(struct proc *p, int call, user_addr_t arg)
 	if (call >= 0 && call < 64 && (minisandbox_seen & (1ULL << call)) == 0) {
 		minisandbox_seen |= 1ULL << call;
 		printf("minisandbox: request %d (first seen from %s[%d]): %s\n", call, p->p_comm, proc_getpid(p),
-		    call == SANDBOX_SYSCALL_CONTAINER_PATH ? "answered" : "allowed");
+		    (call == SANDBOX_SYSCALL_CONTAINER_PATH || call == SANDBOX_SYSCALL_CHECK) ? "answered" : "allowed");
 	}
 	if (call == SANDBOX_SYSCALL_CONTAINER_PATH) {
 		return minisandbox_container_path(arg);
+	}
+	if (call == SANDBOX_SYSCALL_CHECK) {
+		return minisandbox_check(p, arg);
 	}
 	return 0;
 }
