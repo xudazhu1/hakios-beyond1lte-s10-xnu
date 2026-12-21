@@ -174,7 +174,6 @@ extern int vm_swapfile_gc_thread_running;
 extern uint32_t cl_sparse_push_error;
 
 #if defined(HAKIOS_EXYNOS_9820_CPU)
-extern void loader_log_line(const char *line);
 extern void hakios_exynos_halt_off(boolean_t reboot);
 extern void hakios_adreno_stop(void);
 extern void hakios_wifi_stop(void);
@@ -193,25 +192,22 @@ hakios_hfs_sync_cb(mount_t mp, __unused void *arg)
 	return VFS_RETURNED;
 }
 
-/* gl972 diagnostics: the S10's own end before XNU's unmount sequence */
+/*
+ * The Galaxy S10's end of a run from userspace's reboot(2). XNU's own unmount sequence did not reach
+ * halt_all_cpus() on this port: launchd's reboot(2) left the kernel running with every userspace
+ * process gone and the APM still answering (gl971 log). Sync the filesystems (the HFS data volume
+ * explicitly), stop the devices that own DMA, and go straight to the SoC's PMU reset / PS_HOLD.
+ */
 static void
 hakios_s10_fast_end(int howto)
 {
-	char line[128];
-
-	snprintf(line, sizeof(line), "gl972: fast_end enter howto=0x%x\n", howto);
-	loader_log_line(line);
 	(void)sync_internal();
-	loader_log_line("gl972: sync_internal done\n");
 	vfs_iterate(0, hakios_hfs_sync_cb, NULL);
-	loader_log_line("gl972: hfs sync done\n");
 	hakios_adreno_stop();
 	hakios_wifi_stop();
 	hakios_adsp_stop();
 	hakios_mpss_stop();
-	loader_log_line("gl972: calling halt_off\n");
 	hakios_exynos_halt_off((howto & RB_HALT) ? FALSE : TRUE);
-	loader_log_line("gl972: halt_off returned\n");
 }
 #endif
 
@@ -226,15 +222,8 @@ reboot_kernel(int howto, char *message)
 	}
 
 #if defined(HAKIOS_EXYNOS_9820_CPU)
-	{
-		char line[128];
-
-		snprintf(line, sizeof(line), "gl972: reboot_kernel enter howto=0x%x\n", howto);
-		loader_log_line(line);
-	}
 	if ((howto & (RB_PANIC | RB_QUICK)) == 0) {
 		hakios_s10_fast_end(howto);
-		loader_log_line("gl972: fast_end fell through\n");
 	}
 #endif
 
