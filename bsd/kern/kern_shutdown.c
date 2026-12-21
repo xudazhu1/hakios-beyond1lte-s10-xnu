@@ -173,6 +173,48 @@ extern int vm_swapfile_create_thread_running;
 extern int vm_swapfile_gc_thread_running;
 extern uint32_t cl_sparse_push_error;
 
+#if defined(HAKIOS_EXYNOS_9820_CPU)
+extern void loader_log_line(const char *line);
+extern void hakios_exynos_halt_off(boolean_t reboot);
+extern void hakios_adreno_stop(void);
+extern void hakios_wifi_stop(void);
+extern void hakios_adsp_stop(void);
+extern void hakios_mpss_stop(void);
+extern int sync_internal(void);
+
+static int
+hakios_hfs_sync_cb(mount_t mp, __unused void *arg)
+{
+	struct statfs *sfs = vfs_statfs(mp);
+
+	if (sfs != NULL && strncmp(sfs->f_fstypename, "hfs", 3) == 0) {
+		(void)VFS_SYNC(mp, MNT_WAIT, vfs_context_kernel());
+	}
+	return VFS_RETURNED;
+}
+
+/* gl972 diagnostics: the S10's own end before XNU's unmount sequence */
+static void
+hakios_s10_fast_end(int howto)
+{
+	char line[128];
+
+	snprintf(line, sizeof(line), "gl972: fast_end enter howto=0x%x\n", howto);
+	loader_log_line(line);
+	(void)sync_internal();
+	loader_log_line("gl972: sync_internal done\n");
+	vfs_iterate(0, hakios_hfs_sync_cb, NULL);
+	loader_log_line("gl972: hfs sync done\n");
+	hakios_adreno_stop();
+	hakios_wifi_stop();
+	hakios_adsp_stop();
+	hakios_mpss_stop();
+	loader_log_line("gl972: calling halt_off\n");
+	hakios_exynos_halt_off((howto & RB_HALT) ? FALSE : TRUE);
+	loader_log_line("gl972: halt_off returned\n");
+}
+#endif
+
 int
 reboot_kernel(int howto, char *message)
 {
@@ -182,6 +224,19 @@ reboot_kernel(int howto, char *message)
 	if ((howto & (RB_PANIC | RB_QUICK)) == (RB_PANIC | RB_QUICK)) {
 		panic_kernel(howto, message);
 	}
+
+#if defined(HAKIOS_EXYNOS_9820_CPU)
+	{
+		char line[128];
+
+		snprintf(line, sizeof(line), "gl972: reboot_kernel enter howto=0x%x\n", howto);
+		loader_log_line(line);
+	}
+	if ((howto & (RB_PANIC | RB_QUICK)) == 0) {
+		hakios_s10_fast_end(howto);
+		loader_log_line("gl972: fast_end fell through\n");
+	}
+#endif
 
 	if (!OSCompareAndSwap(0, 1, &system_inshutdown)) {
 		if ((howto & RB_QUICK) == RB_QUICK) {

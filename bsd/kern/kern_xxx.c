@@ -99,6 +99,10 @@ extern int pshm_cache_purge_uid(uid_t uid);
 extern void reset_osvariant_status(void);
 extern void reset_osreleasetype(void);
 
+#if defined(HAKIOS_EXYNOS_9820_CPU)
+extern void loader_log_line(const char *line);
+#endif
+
 int
 reboot(struct proc *p, struct reboot_args *uap, __unused int32_t *retval)
 {
@@ -111,6 +115,14 @@ reboot(struct proc *p, struct reboot_args *uap, __unused int32_t *retval)
 
 	AUDIT_ARG(cmd, uap->opt);
 
+#if defined(HAKIOS_EXYNOS_9820_CPU)
+	{
+		char line[128];
+
+		snprintf(line, sizeof(line), "gl972: reboot(2) syscall opt=0x%x\n", uap->opt);
+		loader_log_line(line);
+	}
+#endif
 	if ((error = suser(kauth_cred_get(), &p->p_acflag))) {
 #if (DEVELOPMENT || DEBUG)
 		if (uap->opt & RB_PANIC) {
@@ -151,6 +163,14 @@ reboot(struct proc *p, struct reboot_args *uap, __unused int32_t *retval)
 #if (DEVELOPMENT || DEBUG)
 skip_cred_check:
 #endif
+#endif
+#if defined(HAKIOS_EXYNOS_9820_CPU)
+	{
+		char line[128];
+
+		snprintf(line, sizeof(line), "gl972: reboot(2) checks done error=%d\n", error);
+		loader_log_line(line);
+	}
 #endif
 	if (!error) {
 		OSBitOrAtomic(P_REBOOT, &p->p_flag);  /* No more signals for this proc */
