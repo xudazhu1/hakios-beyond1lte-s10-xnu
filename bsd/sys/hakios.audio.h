@@ -105,6 +105,11 @@ uint32_t hakios_audio_input_source(void);                      /* HAKIOS_MIC_* *
 void hakios_audio_input_counts(uint64_t *skipped, uint64_t *dry);     /* since begin: frames skipped as late, reads short */
 /* the CS47L93 microphone route (hakios.cs47l93.c): false if the source is invalid or the codec refused it */
 bool hakios_cs47l93_mic_select(uint32_t source);
+/* the CS35L40 speaker amplifiers (hakios.cs35l40.c): which of the two play (HAKIOS_OUTPUT_*) */
+#define HAKIOS_OUTPUT_MEDIA     0       /* both: the stereo speakers (media, ringtones) */
+#define HAKIOS_OUTPUT_RECEIVER  1       /* the receiver alone (a call at the ear) */
+#define HAKIOS_OUTPUT_SPEAKER   2       /* the bottom speaker alone (speakerphone) */
+bool hakios_cs35l40_output(uint32_t output);
 /* HAKIOS_AUDIO_GET_ROUTE's answer, from the driver that knows the jack (hakios.cs47l93.c) */
 void hakios_audio_set_route(bool jack, bool headphones);
 void hakios_virtio_sound_init(void);   /* boot-arg virtio_sound=1: QEMU's virtio sound device */
