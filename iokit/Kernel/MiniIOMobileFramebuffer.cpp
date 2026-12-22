@@ -960,10 +960,14 @@ IOMobileFramebuffer::chooseDisplaySize(void)
 	fNative = false;
 	fWidth = kFBDefaultWidth;
 	fHeight = kFBDefaultHeight;
+	/* gl1008: the Galaxy S10's own 1440 x 3040 panel keeps the iPhone X's 1125 x 2436 screen
+	 * class: 375 x 792 points is not a size UIKit knows, so third-party apps ran letterboxed;
+	 * the DPU stretches 1125 x 2436 to the panel. */
 	if (gFBWidth != 0 || gFBHeight != 0) {
 		fWidth = gFBWidth != 0 ? gFBWidth : kFBDefaultWidth;
 		fHeight = gFBHeight != 0 ? gFBHeight : kFBDefaultHeight;
-	} else if (gFBNative != 0 && fPanelWidth > kFBNativePointsWide * kFBDefaultScale && fPanelHeight > fPanelWidth &&
+	} else if (gFBNative != 0 && !(fPanelWidth == 1440 && fPanelHeight == 3040) &&
+	    fPanelWidth > kFBNativePointsWide * kFBDefaultScale && fPanelHeight > fPanelWidth &&
 	    100 * apart > down) {
 		/* the panel's shape further than 1 % from the iPhone's: as many points tall as it makes, to the nearest */
 		points = (uint32_t) ((2 * (uint64_t) kFBNativePointsWide * fPanelHeight + fPanelWidth) / (2 * (uint64_t) fPanelWidth));
