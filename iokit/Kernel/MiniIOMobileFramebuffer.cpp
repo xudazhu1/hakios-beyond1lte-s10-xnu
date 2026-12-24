@@ -128,7 +128,7 @@ fpsOsdTick(void)
 		return;
 	}
 	absolutetime_to_nanoseconds(now - fpsOsdWindow, &elapsed);
-	if (elapsed >= NSEC_PER_SEC) {
+	if (elapsed >= NSEC_PER_SEC / 4) {
 		uint64_t fps = ((uint64_t) fpsOsdFrames * NSEC_PER_SEC + elapsed / 2) / elapsed;
 
 		if (fps > 999) {
