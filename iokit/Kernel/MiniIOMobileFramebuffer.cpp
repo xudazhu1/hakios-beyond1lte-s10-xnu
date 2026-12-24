@@ -59,6 +59,135 @@ extern "C" void
 hakios_fps_overlay_erase(void)
 {
 }
+
+/*
+ * On-screen frame rate, drawn by the kernel into the composed frame at the top left, on the third line.
+ * The count is the frames shown in the last second (one window, no logging); the text is redrawn on
+ * every frame because the scan-out buffers change from frame to frame. 5x7 font, 4x, white on black.
+ */
+#define FPS_OSD_SCALE   4
+#define FPS_OSD_CHAR_W  (5 * FPS_OSD_SCALE)
+#define FPS_OSD_STEP    (6 * FPS_OSD_SCALE)
+#define FPS_OSD_LINE_H  (7 * FPS_OSD_SCALE + 8)
+#define FPS_OSD_X       8
+#define FPS_OSD_Y       (8 + 2 * FPS_OSD_LINE_H)
+#define FPS_OSD_BOX_W   (8 * FPS_OSD_STEP + 4)
+#define FPS_OSD_BOX_H   (7 * FPS_OSD_SCALE + 4)
+
+static const uint8_t fpsOsdDigits[10][5] = {
+	{0x3E, 0x51, 0x49, 0x45, 0x3E}, /* 0 */
+	{0x00, 0x42, 0x7F, 0x40, 0x00}, /* 1 */
+	{0x42, 0x61, 0x51, 0x49, 0x46}, /* 2 */
+	{0x21, 0x41, 0x45, 0x4B, 0x31}, /* 3 */
+	{0x18, 0x14, 0x12, 0x7F, 0x10}, /* 4 */
+	{0x27, 0x45, 0x45, 0x45, 0x39}, /* 5 */
+	{0x3C, 0x4A, 0x49, 0x49, 0x30}, /* 6 */
+	{0x01, 0x71, 0x09, 0x05, 0x03}, /* 7 */
+	{0x36, 0x49, 0x49, 0x49, 0x36}, /* 8 */
+	{0x06, 0x49, 0x49, 0x29, 0x1E}, /* 9 */
+};
+static const uint8_t fpsOsdF[5] = {0x7F, 0x09, 0x09, 0x09, 0x01};
+static const uint8_t fpsOsdP[5] = {0x7F, 0x09, 0x09, 0x09, 0x06};
+static const uint8_t fpsOsdS[5] = {0x46, 0x49, 0x49, 0x49, 0x31};
+static const uint8_t fpsOsdSpace[5] = {0, 0, 0, 0, 0};
+
+static uint64_t fpsOsdWindow;
+static uint32_t fpsOsdFrames;
+static uint32_t fpsOsdValue;
+static char fpsOsdText[16] = "FPS --";
+
+static const uint8_t *
+fpsOsdGlyph(char c)
+{
+	if (c >= '0' && c <= '9') {
+		return fpsOsdDigits[c - '0'];
+	}
+	if (c == 'F') {
+		return fpsOsdF;
+	}
+	if (c == 'P') {
+		return fpsOsdP;
+	}
+	if (c == 'S') {
+		return fpsOsdS;
+	}
+	if (c == ' ') {
+		return fpsOsdSpace;
+	}
+	return NULL;
+}
+
+static void
+fpsOsdTick(void)
+{
+	uint64_t now = mach_absolute_time(), elapsed;
+
+	fpsOsdFrames++;
+	if (fpsOsdWindow == 0) {
+		fpsOsdWindow = now;
+		return;
+	}
+	absolutetime_to_nanoseconds(now - fpsOsdWindow, &elapsed);
+	if (elapsed >= NSEC_PER_SEC) {
+		uint64_t fps = ((uint64_t) fpsOsdFrames * NSEC_PER_SEC + elapsed / 2) / elapsed;
+
+		if (fps > 999) {
+			fps = 999;
+		}
+		if ((uint32_t) fps != fpsOsdValue) {
+			fpsOsdValue = (uint32_t) fps;
+			snprintf(fpsOsdText, sizeof(fpsOsdText), "FPS %u", fpsOsdValue);
+		}
+		fpsOsdFrames = 0;
+		fpsOsdWindow = now;
+	}
+}
+
+static void
+fpsOsdDraw(uint8_t * base, uint32_t width, uint32_t height, uint32_t rowbytes)
+{
+	uint32_t x0 = FPS_OSD_X, y0 = FPS_OSD_Y;
+
+	if (base == NULL || width < x0 + FPS_OSD_BOX_W || height < y0 + FPS_OSD_BOX_H ||
+	    rowbytes < (x0 + FPS_OSD_BOX_W) * 4) {
+		return;
+	}
+	/* the black ground (two pixels of margin), so the next frame's digits never leave old ones behind */
+	for (uint32_t y = 0; y < FPS_OSD_BOX_H; y++) {
+		uint32_t * row = (uint32_t *) (base + (size_t) (y0 - 2 + y) * rowbytes) + (x0 - 2);
+
+		for (uint32_t x = 0; x < FPS_OSD_BOX_W; x++) {
+			row[x] = 0xFF000000u;
+		}
+	}
+	for (size_t i = 0; fpsOsdText[i] != '\0'; i++) {
+		const uint8_t * glyph = fpsOsdGlyph(fpsOsdText[i]);
+		uint32_t cx = x0 + (uint32_t) i * FPS_OSD_STEP;
+
+		if (glyph == NULL || cx + FPS_OSD_CHAR_W > width) {
+			continue;
+		}
+		for (uint32_t col = 0; col < 5; col++) {
+			uint8_t bits = glyph[col];
+
+			for (uint32_t row = 0; row < 7; row++) {
+				if ((bits & (1u << row)) == 0) {
+					continue;
+				}
+				for (uint32_t dy = 0; dy < FPS_OSD_SCALE; dy++) {
+					uint32_t * p = (uint32_t *) (base + (size_t) (y0 + row * FPS_OSD_SCALE + dy) * rowbytes) +
+					    (cx + col * FPS_OSD_SCALE);
+
+					for (uint32_t dx = 0; dx < FPS_OSD_SCALE; dx++) {
+						p[dx] = 0xFFFFFFFFu;
+					}
+				}
+			}
+		}
+	}
+	__asm__ volatile ("dsb sy" ::: "memory");
+}
+
 extern "C" int hakios_panel_brightness(int level);       /* drivers/display/panel/hakios.backlight.cpp: 0 if a panel driver took it, else ENODEV */
 extern "C" void hakios_backlight_publish(IOService * display);  /* the same: AppleARMBacklight, with boot-arg backlight= */
 
@@ -3116,6 +3245,7 @@ IOMobileFramebuffer::drawLayers(const uint8_t * swap, MiniIOSurface ** surfaces)
 		memcpy(dst, swap + SWAP_DEST(layer), sizeof(dst));
 		drawLayer(s, src, dst);
 	}
+	fpsOsdDraw(fBase, fPanelWidth, fPanelHeight, fRowBytes);
 }
 
 /*
@@ -3618,6 +3748,8 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			}
 		}
 	}
+	fpsOsdTick();
+	fpsOsdDraw(fBase, fPanelWidth, fPanelHeight, fRowBytes);
 	drawn = mach_absolute_time();
 	if (fShadow != NULL) {
 		/* exactly what changed; an empty rectangle when nothing did */
