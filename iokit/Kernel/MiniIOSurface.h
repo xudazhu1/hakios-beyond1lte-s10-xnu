@@ -133,6 +133,13 @@ public:
 	 */
 	uint64_t                        maliSeq;
 	/*
+	 * How many displays are currently waiting for or reading this surface's pixels to show it
+	 * (MiniIOMobileFramebuffer.cpp show(), gl1100): the Mali's submission waits for this to be 0
+	 * before writing it (hakios.mali.cpp submit()), so the next frame cannot tear a frame being
+	 * copied out to the panel.
+	 */
+	int32_t                         displayRead;
+	/*
 	 * ... and the seed (shared()->seed) as of the last time the Mali's submission cleaned the pixels' lines out of the processors'
 	 * caches (hakios.mali.cpp): while the seed is the same, no processor has written them since, as IOSurface asks a writer to
 	 * lock the surface (MiniIOSurfaceLines(); a device's writes keep it, MiniIOSurfaceWritten())

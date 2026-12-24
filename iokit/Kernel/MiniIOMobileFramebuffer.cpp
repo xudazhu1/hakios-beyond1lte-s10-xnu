@@ -3567,6 +3567,35 @@ IOMobileFramebuffer::planeShow(const uint8_t * swap, MiniIOSurface ** surfaces)
 	return true;
 }
 
+/*
+ * (gl1100) The surfaces a shown swap reads: held from the wait for the GPU to the end of show(),
+ * while the display may still be waiting for or copying them. A Mali submission that names one
+ * of them waits until the hold is dropped (drivers/gpu/mali/hakios.mali.cpp, submit()).
+ */
+struct DisplayReadHold {
+	MiniIOSurface * held[SWAP_LAYERS];
+	unsigned count;
+
+	DisplayReadHold(const uint8_t * swap, MiniIOSurface ** surfaces)
+	{
+		count = 0;
+		for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
+			MiniIOSurface * s = surfaces[layer];
+
+			if (s != NULL && !hakios_vgpu3d_host_owns(swapWord(swap, SWAP_SURFACE(layer)))) {
+				__sync_add_and_fetch(&s->displayRead, 1);
+				held[count++] = s;
+			}
+		}
+	}
+	~DisplayReadHold()
+	{
+		for (unsigned i = 0; i < count; i++) {
+			__sync_sub_and_fetch(&held[i]->displayRead, 1);
+		}
+	}
+};
+
 /* A swap's surfaces onto the panel, once the GPU is done with them. */
 void
 IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
@@ -3579,6 +3608,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	uint32_t undrawn = 0;                   /* (fps_log: layers shown before the GPU was done with them) */
 	bool inPlace;                           /* (fb_zc: the surface scanned out as it is: drawLayer() draws nothing) */
 	bool report;
+	DisplayReadHold displayRead(swap, surfaces);
 
 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
 		/* (a surface the host shows itself is never waited for, nor drawn here: see below) */
