@@ -572,10 +572,11 @@ static TUNABLE(uint32_t, gTouchLat, "touch_lat", 0);
  * a refresh, and a buffer is drawn into only when it is neither shown nor about to be. Either mode falls back to
  * drawing into the boot framebuffer, as without them: when the DPU is not as expected, when the scaler reports an
  * error, or when a flip is not taken within FLIP_STUCK_MS.
- * Boot-arg fps_log=1: a line a second while frames come ("fps: ...", in the loader's log and the kernel's): swaps
+ * Boot-arg fps_log=1: a line four times a second while frames come ("fps: ...", in the loader's log and the kernel's): swaps
  * presented, frames drawn, flips taken, swaps lost and held, the drawing (scaling or copy) time and the wait for the
  * flip before, and the display controller's own refresh count (the S9's DECON: hakios_scanout_refreshes(); 0 elsewhere).
  */
+#define FPS_LOG_WINDOW_MS 250
 static TUNABLE(uint32_t, gFlip, "fb_flip", 0);
 static TUNABLE(uint32_t, gDPP, "fb_dpp", 1);
 static TUNABLE(uint32_t, gFpsLog, "fps_log", 0);
@@ -1384,7 +1385,7 @@ IOMobileFramebuffer::start(IOService * provider)
 		uint64_t deadline;
 
 		fFpsCall = thread_call_allocate(&IOMobileFramebuffer::fpsFired, this);
-		clock_interval_to_deadline(1, NSEC_PER_SEC, &deadline);
+		clock_interval_to_deadline(FPS_LOG_WINDOW_MS, NSEC_PER_MSEC, &deadline);
 		if (fFpsCall != NULL) {
 			thread_call_enter_delayed(fFpsCall, deadline);
 		}
@@ -3184,7 +3185,8 @@ IOMobileFramebuffer::fpsLine(void)
 		snprintf(line, sizeof(line), "fps(" HAKIOS_GL_VERSION "): %u refreshes missed while moving, the longest gap %llu.%llu ms; zc: %u in "
 		    "place, %u copied, %u into the one shown; gpu: %s%llu%% busy, %llu us a frame shown, %u jobs (%llu us each, "
 		    "%llu us queued), %u MHz%s, %u switches, G3D %d C\n", missed, gapMax / NSEC_PER_MSEC,
-		    gapMax / (NSEC_PER_MSEC / 10) % 10, zc, zcCopied, zcBusy, gpu ? "" : "none; ", busy / (NSEC_PER_SEC / 100),
+		    gapMax / (NSEC_PER_MSEC / 10) % 10, zc, zcCopied, zcBusy, gpu ? "" : "none; ",
+		    busy / (FPS_LOG_WINDOW_MS * NSEC_PER_MSEC / 100),
 		    shown ? busy / 1000 / shown : 0, jobs, jobs ? busy / 1000 / jobs : 0, jobs ? queued / 1000 / jobs : 0, mhz,
 		    gpu == 2 ? " (mali_gov)" : "", switches, g3d / 1000);
 		loader_log_line(line);
@@ -3203,11 +3205,12 @@ IOMobileFramebuffer::fpsLine(void)
 		loader_log_line(line);
 		IOLog("%s", line);
 	} else if (fFpsIdle++ == 0) {
-		snprintf(line, sizeof(line), "fps(" HAKIOS_GL_VERSION "): idle (%u refreshes in the last second; %s)\n", refreshed, mode);
+		snprintf(line, sizeof(line), "fps(" HAKIOS_GL_VERSION "): idle (%u refreshes in the last %u ms; %s)\n", refreshed,
+		    (unsigned) FPS_LOG_WINDOW_MS, mode);
 		loader_log_line(line);
 		IOLog("%s", line);
 	}
-	clock_interval_to_deadline(1, NSEC_PER_SEC, &deadline);
+	clock_interval_to_deadline(FPS_LOG_WINDOW_MS, NSEC_PER_MSEC, &deadline);
 	thread_call_enter_delayed(fFpsCall, deadline);
 }
 
