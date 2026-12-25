@@ -286,6 +286,11 @@ ifdef RC_NONARCH_CFLAGS
 OTHER_CFLAGS = $(RC_NONARCH_CFLAGS)
 endif
 
+# HakiOS: the image's glNNNN number (build.sh exports it), stamped into the kernel's fps_log lines
+ifdef HAKIOS_GL_VERSION
+OTHER_CFLAGS += -DHAKIOS_GL_VERSION='"$(HAKIOS_GL_VERSION)"'
+endif
+
 #
 # Debug info
 #

@@ -34,6 +34,11 @@
 #include <sys/proc.h>
 #include <sys/sysctl.h>
 
+/* HakiOS: the image's glNNNN number (from build.sh), stamped into the fps_log lines for capture tools */
+#ifndef HAKIOS_GL_VERSION
+#define HAKIOS_GL_VERSION "unknown"
+#endif
+
 extern "C" {
 #include <console/video_console.h>
 extern struct vc_info vinfo;            /* the boot framebuffer, as the text console knows it */
@@ -2370,7 +2375,7 @@ IOMobileFramebuffer::swapSource(void)
 	fSwapThread = thread;
 	fSwapClass = cls;
 	proc_selfname(name, sizeof(name));
-	scanSay("fps: the swaps come from %s[%d], thread %#llx: %s, %s, latency tier %u; timer coalescing %s\n", name,
+	scanSay("fps(" HAKIOS_GL_VERSION "): the swaps come from %s[%d], thread %#llx: %s, %s, latency tier %u; timer coalescing %s\n", name,
 	    proc_selfpid(), thread_tid(thread), notRealTime ? "not real-time" : "real-time", bg ? "in the background (DARWIN_BG)" :
 	    "not in the background", tier, mach_timer_coalescing_enabled ? "ON: its timers may fire late" : "off");
 }
@@ -3163,7 +3168,7 @@ IOMobileFramebuffer::fpsLine(void)
 	fFpsVSyncs = vsyncs;
 	if (presents != 0 || shown != 0) {
 		fFpsIdle = 0;
-		snprintf(line, sizeof(line), "fps: %u presented, %u drawn, %u flips, %u lost, %u held; drawing %llu us a frame, "
+		snprintf(line, sizeof(line), "fps(" HAKIOS_GL_VERSION "): %u presented, %u drawn, %u flips, %u lost, %u held; drawing %llu us a frame, "
 		    "%llu at most; waiting for the flip before %llu us, %llu at most; %u refreshes; %u partial; %d refresh "
 		    "notifications sent; %u from the surface before, %u not done by the GPU; %s\n", presents, shown, flips, lost,
 		    held, shown ? micros(draw) / shown : 0, micros(drawMax), shown ? micros(wait) / shown : 0, micros(waitMax),
@@ -3176,7 +3181,7 @@ IOMobileFramebuffer::fpsLine(void)
 		 * jobs and their wait in the queue, its clock and the G3D's temperature
 		 */
 		gpu = hakios_mali_second(&busy, &jobs, &queued, &mhz, &switches, &g3d);
-		snprintf(line, sizeof(line), "fps: %u refreshes missed while moving, the longest gap %llu.%llu ms; zc: %u in "
+		snprintf(line, sizeof(line), "fps(" HAKIOS_GL_VERSION "): %u refreshes missed while moving, the longest gap %llu.%llu ms; zc: %u in "
 		    "place, %u copied, %u into the one shown; gpu: %s%llu%% busy, %llu us a frame shown, %u jobs (%llu us each, "
 		    "%llu us queued), %u MHz%s, %u switches, G3D %d C\n", missed, gapMax / NSEC_PER_MSEC,
 		    gapMax / (NSEC_PER_MSEC / 10) % 10, zc, zcCopied, zcBusy, gpu ? "" : "none; ", busy / (NSEC_PER_SEC / 100),
@@ -3189,7 +3194,7 @@ IOMobileFramebuffer::fpsLine(void)
 		 * frame waits for; and where fb_zc's frames came from -- how many surfaces in turn, how many drawn into the one
 		 * shown were shown as they were (fb_zc_hold 2) -- and on which processors the swaps were handed over (a bit each)
 		 */
-		snprintf(line, sizeof(line), "fps: cpu: the render thread %llu us a frame, %llu at most, %u frames, on cpus %#x%s; "
+		snprintf(line, sizeof(line), "fps(" HAKIOS_GL_VERSION "): cpu: the render thread %llu us a frame, %llu at most, %u frames, on cpus %#x%s; "
 		    "gpu %llu us a frame; zc: %u surfaces in turn, %u drawn into the one shown not copied; fb_zc_hold %u; swapwait: "
 		    "%u (%u for the last swap, %u the one before, %u other), %u waited %llu us each, %u for 2 refreshes%s\n",
 		    cpuFrames ? micros(cpu) / cpuFrames : 0, micros(cpuMax), cpuFrames, cpuMask, gRenderRT ? " (fb_rt)" : "",
@@ -3198,7 +3203,7 @@ IOMobileFramebuffer::fpsLine(void)
 		loader_log_line(line);
 		IOLog("%s", line);
 	} else if (fFpsIdle++ == 0) {
-		snprintf(line, sizeof(line), "fps: idle (%u refreshes in the last second; %s)\n", refreshed, mode);
+		snprintf(line, sizeof(line), "fps(" HAKIOS_GL_VERSION "): idle (%u refreshes in the last second; %s)\n", refreshed, mode);
 		loader_log_line(line);
 		IOLog("%s", line);
 	}
