@@ -625,9 +625,9 @@ static uint32_t gZcHold = 3;
 /*
  * Boot-arg fb_rt=1 (kern.hakios.fb_rt): the thread that hands the swaps over (backboardd's render thread, CoreAnimation's
  * frames) is made real-time at its first swap, as an iPhone's is (a period of a refresh, fb_rt_us of work in it, default
- * 8000): the scheduler gives it a processor at once and the faster cores first. 0 by default.
+ * 12000): the scheduler gives it a processor at once and the faster cores first. 0 by default.
  */
-static uint32_t gRenderRT = 1, gRenderRTMicros = 8000;
+static uint32_t gRenderRT = 1, gRenderRTMicros = 12000;
 /*
  * Boot-arg fb_swapwait (kern.hakios.fb_swapwait; 1 when fb_zc scans out the window server's surfaces, 0 otherwise): SwapWait
  * as the iPhone's driver answers it -- not at once, but once the swap it names is on the panel (its flip taken at a
@@ -2400,7 +2400,7 @@ IOMobileFramebuffer::renderThread(void)
 	}
 	fRTThread = thread;
 	nanoseconds_to_absolutetime(NSEC_PER_SEC / refreshHz(), &period);
-	nanoseconds_to_absolutetime((uint64_t) (gRenderRTMicros >= 500 && gRenderRTMicros <= 15000 ? gRenderRTMicros : 8000) *
+	nanoseconds_to_absolutetime((uint64_t) (gRenderRTMicros >= 500 && gRenderRTMicros <= 15000 ? gRenderRTMicros : 12000) *
 	    NSEC_PER_USEC, &work);
 	work = work < period ? work : period / 2;
 	rt.period = (uint32_t) period;
