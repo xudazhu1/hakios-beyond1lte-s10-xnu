@@ -3576,9 +3576,16 @@ struct DisplayReadHold {
 	MiniIOSurface * held[SWAP_LAYERS];
 	unsigned count;
 
-	DisplayReadHold(const uint8_t * swap, MiniIOSurface ** surfaces)
+	DisplayReadHold(const uint8_t * swap, MiniIOSurface ** surfaces) : count(0)
 	{
-		count = 0;
+		acquire(swap, surfaces);
+	}
+	~DisplayReadHold()
+	{
+		release();
+	}
+	void acquire(const uint8_t * swap, MiniIOSurface ** surfaces)
+	{
 		for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
 			MiniIOSurface * s = surfaces[layer];
 
@@ -3588,11 +3595,12 @@ struct DisplayReadHold {
 			}
 		}
 	}
-	~DisplayReadHold()
+	void release(void)
 	{
 		for (unsigned i = 0; i < count; i++) {
 			__sync_sub_and_fetch(&held[i]->displayRead, 1);
 		}
+		count = 0;
 	}
 };
 
@@ -3802,6 +3810,12 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	if (recorded != NULL) {
 		record(recorded);
 	}
+	/*
+	 * (gl1105) The layer surfaces have been read and copied into the scan-out buffer by now;
+	 * let the next frame's GPU write them while this frame waits for its flip, instead of
+	 * holding the submission off until the end of show() (the flip may wait for a refresh).
+	 */
+	displayRead.release();
 	fZcFrame = false;
 	fOverFrame = false;
 	fFpsShown++;
@@ -3809,7 +3823,9 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	fFpsDrawMax = drawn - began > fFpsDrawMax ? drawn - began : fFpsDrawMax;
 	if (scanned && !scanEnd()) {
 		/* the scan-out given up: this frame again, into the boot framebuffer */
+		displayRead.acquire(swap, surfaces);
 		drawLayers(swap, surfaces);
+		displayRead.release();
 	}
 	fSwapsShown++;
 	/* (SwapWait: on the panel now, or once the flip asked for is taken) */
