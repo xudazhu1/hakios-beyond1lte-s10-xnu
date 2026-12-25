@@ -572,7 +572,7 @@ static TUNABLE(uint32_t, gTouchLat, "touch_lat", 0);
  * flip before, and the display controller's own refresh count (the S9's DECON: hakios_scanout_refreshes(); 0 elsewhere).
  */
 static TUNABLE(uint32_t, gFlip, "fb_flip", 0);
-static TUNABLE(uint32_t, gDPP, "fb_dpp", 0);
+static TUNABLE(uint32_t, gDPP, "fb_dpp", 1);
 static TUNABLE(uint32_t, gFpsLog, "fps_log", 0);
 /*
  * Boot-arg fb_zc=1 (with fb_dpp=1): nothing copied. The window server's display surfaces -- the display's size, one plane
@@ -622,7 +622,7 @@ static uint32_t gZcHold = 3;
  * frames) is made real-time at its first swap, as an iPhone's is (a period of a refresh, fb_rt_us of work in it, default
  * 8000): the scheduler gives it a processor at once and the faster cores first. 0 by default.
  */
-static uint32_t gRenderRT = 0, gRenderRTMicros = 8000;
+static uint32_t gRenderRT = 1, gRenderRTMicros = 8000;
 /*
  * Boot-arg fb_swapwait (kern.hakios.fb_swapwait; 1 when fb_zc scans out the window server's surfaces, 0 otherwise): SwapWait
  * as the iPhone's driver answers it -- not at once, but once the swap it names is on the panel (its flip taken at a
