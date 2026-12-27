@@ -44,6 +44,7 @@ struct hakios_mfc_decode {
 };
 
 #define HAKIOS_MFC_ZERO_COPY    1u
+#define HAKIOS_MFC_DECODE_ORDER 2u      /* H.264 display_delay = 0: emit in decode order */
 
 #define HAKIOS_MFC_OPEN         _IOWR('M', 1, struct hakios_mfc_open)
 #define HAKIOS_MFC_DECODE       _IOWR('M', 2, struct hakios_mfc_decode)
