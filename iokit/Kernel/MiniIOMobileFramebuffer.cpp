@@ -3731,6 +3731,56 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	fDamageX0 = fDamageY0 = ~0u;
 	fDamageX1 = fDamageY1 = 0;
 	fUnderCount = 0;
+	/* (gl1204 diagnostic, temporary: the layers a swap brings the display) */
+	{
+		static uint32_t dbg_swaps, dbg_last_mask, dbg_last_odd;
+		uint32_t dbg_mask = 0, dbg_odd = 0;
+		char dbg_line[768];
+		size_t dbg_used = 0;
+
+		dbg_swaps++;
+		for (unsigned l = 0; l < SWAP_LAYERS; l++) {
+			MiniIOSurface * ds = surfaces[l];
+
+			if (swapWord(swap, SWAP_SURFACE(l)) != 0) {
+				dbg_mask |= 1u << l;
+			}
+			if (ds != NULL && (ds->info.bytesPerElement != 4 || ds->info.planeCount != 0)) {
+				dbg_odd |= 1u << l;
+			}
+		}
+		if (dbg_swaps <= 8 || dbg_mask != dbg_last_mask || dbg_odd != dbg_last_odd || (dbg_swaps % 240) == 0) {
+			dbg_used += (size_t) snprintf(dbg_line, sizeof(dbg_line),
+			    "MiniIOMobileFramebuffer: dbg swap %u set %#x clear %#x mask %#x odd %#x:",
+			    swapWord(swap, SWAP_ID), swapWord(swap, SWAP_LAYERS_SET), swapWord(swap, SWAP_LAYERS_CLEARED),
+			    dbg_mask, dbg_odd);
+			for (unsigned l = 0; l < SWAP_LAYERS && dbg_used + 160 < sizeof(dbg_line); l++) {
+				uint32_t dsid = swapWord(swap, SWAP_SURFACE(l));
+				MiniIOSurface * ds = surfaces[l];
+				int32_t dsrc[4], ddst[4];
+
+				memcpy(dsrc, swap + SWAP_SOURCE(l), sizeof(dsrc));
+				memcpy(ddst, swap + SWAP_DEST(l), sizeof(ddst));
+				if (ds == NULL) {
+					dbg_used += (size_t) snprintf(dbg_line + dbg_used, sizeof(dbg_line) - dbg_used,
+					    " L%u sid %u missing src %d,%d %dx%d dst %d,%d %dx%d;", l, dsid, dsrc[0], dsrc[1],
+					    dsrc[2], dsrc[3], ddst[0], ddst[1], ddst[2], ddst[3]);
+				} else {
+					uint32_t f = ds->info.pixelFormat;
+
+					dbg_used += (size_t) snprintf(dbg_line + dbg_used, sizeof(dbg_line) - dbg_used,
+					    " L%u sid %u fourcc '%c%c%c%c' %ux%u bpe %u planes %u row %u src %d,%d %dx%d dst %d,%d %dx%d;",
+					    l, dsid, (int) (f >> 24 & 0xff), (int) (f >> 16 & 0xff), (int) (f >> 8 & 0xff),
+					    (int) (f & 0xff), ds->info.width, ds->info.height, (unsigned) ds->info.bytesPerElement,
+					    ds->info.planeCount, ds->info.bytesPerRow, dsrc[0], dsrc[1], dsrc[2], dsrc[3], ddst[0],
+					    ddst[1], ddst[2], ddst[3]);
+				}
+			}
+			IOLog("%s\n", dbg_line);
+			dbg_last_mask = dbg_mask;
+			dbg_last_odd = dbg_odd;
+		}
+	}
 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
 		uint32_t sid = swapWord(swap, SWAP_SURFACE(layer));
 		int32_t src[4], dst[4];
@@ -3770,6 +3820,19 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		}
 		if (s == NULL) {
 			continue;
+		}
+		if (s->info.bytesPerElement != 4 || s->info.planeCount != 0) {
+			static unsigned dbg_skipped;
+
+			if (dbg_skipped < 12) {
+				uint32_t f = s->info.pixelFormat;
+
+				dbg_skipped++;
+				IOLog("MiniIOMobileFramebuffer: dbg skip layer %u sid %u fourcc '%c%c%c%c' %ux%u bpe %u planes %u row %u\n",
+				    layer, sid, (int) (f >> 24 & 0xff), (int) (f >> 16 & 0xff), (int) (f >> 8 & 0xff),
+				    (int) (f & 0xff), s->info.width, s->info.height, (unsigned) s->info.bytesPerElement,
+				    s->info.planeCount, s->info.bytesPerRow);
+			}
 		}
 		if (s->info.bytesPerElement == 4 && s->info.planeCount == 0) {
 			if (!fGraphics) {
