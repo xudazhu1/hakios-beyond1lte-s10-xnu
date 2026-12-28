@@ -623,7 +623,7 @@ static TUNABLE(uint32_t, gPlanes, "fb_planes", 1);
  *      "swipe"), 0 frames of 564 copied and 0 into the one shown.
  */
 static uint32_t gZcHold = 3;
-#define FLIP_POLL_US    1000
+#define FLIP_POLL_US    250     /* (gl1285: 1000 before: let the GPU go sooner after the refresh takes a flip) */
 /*
  * Boot-arg fb_rt=1 (kern.hakios.fb_rt): the thread that hands the swaps over (backboardd's render thread, CoreAnimation's
  * frames) is made real-time at its first swap, as an iPhone's is (a period of a refresh, fb_rt_us of work in it, default
@@ -2887,6 +2887,17 @@ IOMobileFramebuffer::scanLatch(void)
 void
 IOMobileFramebuffer::scanTaken(void)
 {
+	MiniIOSurface * oldFront = fZcFront;
+	MiniIOSurface * nextFront = fScanPending != NO_BUFFER ? NULL : fZcPending;
+
+	/*
+	 * (gl1285) panelRead marks the surface the controller scans now -- not one merely asked for with a flip
+	 * (which is still off the panel and can be written while it waits): the flip being taken ends the old
+	 * front's turn; the surface taken for the next frame, if one is shown now, begins its own.
+	 */
+	if (oldFront != NULL && oldFront != nextFront) {
+		__sync_sub_and_fetch(&oldFront->panelRead, 1);
+	}
 	zcLetGo(&fZcFront);
 	markShown(fFlipID);
 	if (fPlaneAsked) {
@@ -2902,6 +2913,9 @@ IOMobileFramebuffer::scanTaken(void)
 		fZcFront = fZcPending;
 		fZcPending = NULL;
 		fScanFront = NO_BUFFER;         /* (no buffer of the scan-out's is shown: all three can be drawn into) */
+	}
+	if (nextFront != NULL && nextFront != oldFront) {
+		__sync_add_and_fetch(&nextFront->panelRead, 1);
 	}
 	fFpsFlips++;
 }
@@ -2930,8 +2944,6 @@ IOMobileFramebuffer::zcLetGo(MiniIOSurface ** which)
 {
 	if (*which != NULL) {
 		MiniIOSurfaceUse(*which, -1);
-		/* (gl1284) no longer on the panel or waited for: a GPU may write it again) */
-		__sync_sub_and_fetch(&(*which)->panelRead, 1);
 		MiniIOSurfaceDrop(*which);
 		*which = NULL;
 	}
@@ -3017,7 +3029,7 @@ IOMobileFramebuffer::zcShow(const uint8_t * swap, MiniIOSurface ** surfaces)
 		return false;
 	}
 	fZcPending = s;
-	__sync_add_and_fetch(&s->panelRead, 1); /* (gl1284: on the panel from the next refresh on; the Mali waits to write it) */
+	/* (gl1285: panelRead is raised for s by scanTaken() when the controller actually starts scanning it) */
 	fPlaneAsked = true;                     /* (hakios_scanout_show() takes fb_planes' lower window away) */
 	fPlanePending = NO_BUFFER;
 	fFpsZc++;
@@ -3057,6 +3069,9 @@ IOMobileFramebuffer::scanDrop(const char * why)
 	fPanelHeight = fBootHeight;
 	fRowBytes = fBootRowBytes;
 	fScanFront = fScanPending = fScanTarget = NO_BUFFER;
+	if (fZcFront != NULL) {
+		__sync_sub_and_fetch(&fZcFront->panelRead, 1);  /* (gl1285: no longer scanned; fZcPending never was) */
+	}
 	zcLetGo(&fZcFront);                     /* (the boot framebuffer is shown now, no surface) */
 	zcLetGo(&fZcPending);
 }
@@ -3679,7 +3694,7 @@ IOMobileFramebuffer::planeShow(const uint8_t * swap, MiniIOSurface ** surfaces)
 		return false;
 	}
 	fZcPending = held;
-	__sync_add_and_fetch(&held->panelRead, 1); /* (gl1284: the upper window reads it from the next refresh on) */
+	/* (gl1285: panelRead is raised for held by scanTaken() when the controller actually starts scanning it) */
 	fPlaneAsked = true;
 	fPlanePending = t;
 	if (!fPlanesSaid) {
@@ -3740,6 +3755,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	MiniIOSurface * recorded = NULL;
 	uint32_t undrawn = 0;                   /* (fps_log: layers shown before the GPU was done with them) */
 	bool inPlace;                           /* (fb_zc: the surface scanned out as it is: drawLayer() draws nothing) */
+	bool osdOnSurface = false;              /* (gl1285: the FPS box went on the scanned surface, not fBase) */
 	bool report;
 	/* (gl1274, temporary diagnostics) time in each stage of a frame, printed every two seconds */
 	uint64_t dbgEntry = began, dbgGpu = 0, dbgScan = 0, dbgCopy = 0, dbgDraw = 0, dbgBeat = 0, beatNext = 0;
@@ -3935,6 +3951,21 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		displayRead.release();
 	}
 	/*
+	 * (gl1285) With fb_zc/fb_planes the panel scans the layer's own surface (fZcPending, or fZcFront for a
+	 * frame shown where it already is), not fBase (a scan-out buffer left from a copied frame): draw the
+	 * FPS box on that surface, after the GPU is done with it and before the next refresh scans it, or it is
+	 * hidden behind the window server's picture (it was seen only where fb_planes showed the lower layer).
+	 */
+	if (inPlace && fRecBase == NULL) {
+		MiniIOSurface * osd = fZcPending != NULL ? fZcPending : fZcFront;
+
+		if (osd != NULL) {
+			fpsOsdTick();
+			fpsOsdDraw(osd->pixels(), osd->info.width, osd->info.height, osd->info.bytesPerRow);
+			osdOnSurface = true;
+		}
+	}
+	/*
 	 * (gl1275) Wait for the display's beat with neither displayRead nor fLock held: the layers are in the
 	 * scan-out buffer, and with fLock held vsync() and every other framebuffer request waited the beat out
 	 * (gl1274).
@@ -3946,8 +3977,10 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	}
 	dbgBeat = mach_absolute_time();
 	IOLockLock(fLock);
-	fpsOsdTick();
-	fpsOsdDraw(fBase, fPanelWidth, fPanelHeight, fRowBytes);
+	if (!osdOnSurface) {
+		fpsOsdTick();
+		fpsOsdDraw(fBase, fPanelWidth, fPanelHeight, fRowBytes);
+	}
 	drawn = mach_absolute_time();
 	if (fShadow != NULL) {
 		/* exactly what changed; an empty rectangle when nothing did */

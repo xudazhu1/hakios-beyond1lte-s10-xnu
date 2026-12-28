@@ -140,11 +140,11 @@ public:
 	 */
 	int32_t                         displayRead;
 	/*
-	 * (gl1284) How many times this surface is on the panel or waited for to be: fb_zc/fb_planes' pool surfaces the
-	 * display controller scans out, raised when the flip is asked for (zcShow/planeShow) and dropped when the next
-	 * refresh has taken a later flip (scanTaken). The Mali's submission waits for this to be 0 before writing it
-	 * too (hakios.mali.cpp submit(), bounded), so a frame CoreAnimation draws ahead of the refresh cannot change
-	 * pixels the controller is reading as they are scanned.
+	 * (gl1284, gl1285) 1 while this surface is the one the display controller is scanning now (fb_zc/fb_planes'
+	 * pool surface: raised by scanTaken() when the refresh takes it as the front and dropped when a later flip
+	 * takes it off; 0 for a surface only asked for with a flip, which is still off the panel). The Mali's
+	 * submission waits for this to be 0 before writing it too (hakios.mali.cpp submit(), bounded), so a frame
+	 * CoreAnimation draws ahead of the refresh cannot change pixels as the controller reads them.
 	 */
 	int32_t                         panelRead;
 	/*
