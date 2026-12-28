@@ -795,11 +795,15 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 			s->scanMap = s->scan != NULL ? s->scan->createMappingInTask(kernel_task, 0, kIOMapAnywhere |
 			    kIOMapWriteCombineCache) : NULL;
 			/*
-			 * (gl1286) The cached read mapping the frame buffer copies single-layer frames out of
+			 * (gl1286, gl1287) The cached read mapping the frame buffer copies single-layer frames out of
 			 * (MiniIOSurfaceSyncRead() invalidates it first; the display controller still scans the physical
-			 * pixels directly, and the GPU does not go through the processors' caches).
+			 * pixels directly, and the GPU does not go through the processors' caches). kIOMapCopybackCache
+			 * is needed for general-purpose RAM: the default cache mode of a physical-address descriptor is
+			 * "inhibit cache" (see IOMemoryDescriptor.h), which made the 11 MB copy take 32 to 59 ms a frame
+			 * (gl1286: fb show copy=51334/66062 us) instead of the cached 1.9 ms of gl1282.
 			 */
-			s->scanReadMap = s->scanMap != NULL ? s->scan->createMappingInTask(kernel_task, 0, kIOMapAnywhere) : NULL;
+			s->scanReadMap = s->scanMap != NULL ? s->scan->createMappingInTask(kernel_task, 0,
+			    kIOMapAnywhere | kIOMapCopybackCache) : NULL;
 			if (s->scanMap == NULL || s->scanReadMap == NULL) {
 				OSSafeReleaseNULL(s->scanReadMap);
 				OSSafeReleaseNULL(s->scanMap);
