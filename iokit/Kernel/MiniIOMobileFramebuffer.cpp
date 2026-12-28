@@ -2930,6 +2930,8 @@ IOMobileFramebuffer::zcLetGo(MiniIOSurface ** which)
 {
 	if (*which != NULL) {
 		MiniIOSurfaceUse(*which, -1);
+		/* (gl1284) no longer on the panel or waited for: a GPU may write it again) */
+		__sync_sub_and_fetch(&(*which)->panelRead, 1);
 		MiniIOSurfaceDrop(*which);
 		*which = NULL;
 	}
@@ -3015,6 +3017,7 @@ IOMobileFramebuffer::zcShow(const uint8_t * swap, MiniIOSurface ** surfaces)
 		return false;
 	}
 	fZcPending = s;
+	__sync_add_and_fetch(&s->panelRead, 1); /* (gl1284: on the panel from the next refresh on; the Mali waits to write it) */
 	fPlaneAsked = true;                     /* (hakios_scanout_show() takes fb_planes' lower window away) */
 	fPlanePending = NO_BUFFER;
 	fFpsZc++;
@@ -3676,6 +3679,7 @@ IOMobileFramebuffer::planeShow(const uint8_t * swap, MiniIOSurface ** surfaces)
 		return false;
 	}
 	fZcPending = held;
+	__sync_add_and_fetch(&held->panelRead, 1); /* (gl1284: the upper window reads it from the next refresh on) */
 	fPlaneAsked = true;
 	fPlanePending = t;
 	if (!fPlanesSaid) {

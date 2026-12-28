@@ -646,6 +646,7 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 		return NULL;
 	}
 	s->displayRead = 0;
+	s->panelRead = 0;
 	info = &s->info;
 
 	planeInfo = onePlane ? NULL : OSDynamicCast(OSArray, props->getObject("IOSurfacePlaneInfo"));

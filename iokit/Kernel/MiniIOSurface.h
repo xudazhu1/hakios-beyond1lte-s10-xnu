@@ -140,6 +140,14 @@ public:
 	 */
 	int32_t                         displayRead;
 	/*
+	 * (gl1284) How many times this surface is on the panel or waited for to be: fb_zc/fb_planes' pool surfaces the
+	 * display controller scans out, raised when the flip is asked for (zcShow/planeShow) and dropped when the next
+	 * refresh has taken a later flip (scanTaken). The Mali's submission waits for this to be 0 before writing it
+	 * too (hakios.mali.cpp submit(), bounded), so a frame CoreAnimation draws ahead of the refresh cannot change
+	 * pixels the controller is reading as they are scanned.
+	 */
+	int32_t                         panelRead;
+	/*
 	 * ... and the seed (shared()->seed) as of the last time the Mali's submission cleaned the pixels' lines out of the processors'
 	 * caches (hakios.mali.cpp): while the seed is the same, no processor has written them since, as IOSurface asks a writer to
 	 * lock the surface (MiniIOSurfaceLines(); a device's writes keep it, MiniIOSurfaceWritten())
