@@ -3624,6 +3624,8 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	uint32_t undrawn = 0;                   /* (fps_log: layers shown before the GPU was done with them) */
 	bool inPlace;                           /* (fb_zc: the surface scanned out as it is: drawLayer() draws nothing) */
 	bool report;
+	/* (gl1274, temporary diagnostics) time in each stage of a frame, printed every two seconds */
+	uint64_t dbgEntry = began, dbgGpu = 0, dbgDraw = 0, dbgBeat = 0;
 	DisplayReadHold displayRead(swap, surfaces);
 
 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
@@ -3637,36 +3639,16 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			undrawn++;
 		}
 	}
-	fStatWaiting += mach_absolute_time() - began;
+	dbgGpu = mach_absolute_time();
+	fStatWaiting += dbgGpu - began;
 	began = ready = mach_absolute_time();
 	fBeamScan = fBeamIntf != 0 ? beamNextScan(began) : 0;
 	if (fBeamIntf != 0) {
 		/* (on the panel when that scan reads it: that is the beat now, kept by the panel) */
 		fStatOnBeat++;
-	} else if (gOnTheBeat) {
-		uint64_t period, aim, next;
-
-		nanoseconds_to_absolutetime(NSEC_PER_SEC / refreshHz(), &period);
-		aim = period * 3 / 8;
-		next = fReady;
-		fReady = began;
-		if (fBeat == 0 || began - next > period * 3 / 2) {
-			fBeat = began;
-		} else {
-			for (next = fBeat + period; next < began; next += period) {
-			}
-			if (next - began > aim) {
-				next -= (next - began - aim) / 8;
-			} else {
-				next += (aim - (next - began)) / 8;
-			}
-			clock_delay_until(next);
-			fBeat = next;
-			fStatOnBeat++;
-			fStatBeatWait += mach_absolute_time() - began;
-			began = mach_absolute_time();
-		}
 	}
+	/* (gl1274) the gOnTheBeat wait (fb_beat, when there is no beam to follow) is done below, after the layers
+	 * have been copied and displayRead released: it used to hold every GPU submission off for most of a beat. */
 	shown = began;
 	/* its turn has come: the swap after it may be handed over */
 	IOLockLock(fSwapLock);
@@ -3800,9 +3782,42 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	 * while the overlay is drawn instead of holding submissions off until the end of show(). The
 	 * in-place paths (fb_zc/fb_planes) and a recording that reads the layer surfaces keep the old hold.
 	 */
+	dbgDraw = mach_absolute_time();
 	if (!inPlace && fRecBase == NULL) {
 		displayRead.release();
 	}
+	/*
+	 * (gl1274) Wait for the display's beat now: the layers are in the scan-out buffer and displayRead has been
+	 * released, so the next frame's GPU submissions run on while this waits (before, the wait sat in the middle
+	 * of the hold: gl1273 mali perf had 95% of submit time in displaywait).
+	 */
+	if (fBeamIntf == 0 && gOnTheBeat) {
+		uint64_t period, aim, next, now = mach_absolute_time();
+
+		nanoseconds_to_absolutetime(NSEC_PER_SEC / refreshHz(), &period);
+		aim = period * 3 / 8;
+		next = fReady;
+		fReady = now;
+		if (fBeat == 0 || now - next > period * 3 / 2) {
+			fBeat = now;
+		} else {
+			for (next = fBeat + period; next < now; next += period) {
+			}
+			if (next - now > aim) {
+				next -= (next - now - aim) / 8;
+			} else {
+				next += (aim - (next - now)) / 8;
+			}
+			clock_delay_until(next);
+			fBeat = next;
+			fStatOnBeat++;
+			fStatBeatWait += mach_absolute_time() - now;
+			now = mach_absolute_time();
+		}
+		shown = now;
+		began = now;
+	}
+	dbgBeat = mach_absolute_time();
 	fpsOsdTick();
 	fpsOsdDraw(fBase, fPanelWidth, fPanelHeight, fRowBytes);
 	drawn = mach_absolute_time();
@@ -3954,6 +3969,42 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		fStatSince = 0;
 	}
 	IOLockUnlock(fLock);
+	/* (gl1274, temporary diagnostics) what a frame of show() costs, and where: serial, after the lock */
+	{
+		static uint64_t at, gpuNs, gpuMax, drawNs, drawMax, holdNs, holdMax, beatNs, beatMax, postNs, postMax, totalNs, totalMax;
+		static uint32_t n;
+		uint64_t now = mach_absolute_time(), ns, span;
+
+		absolutetime_to_nanoseconds(dbgGpu - dbgEntry, &ns);
+		gpuNs += ns; if (ns > gpuMax) gpuMax = ns;
+		absolutetime_to_nanoseconds(dbgDraw - dbgGpu, &ns);
+		drawNs += ns; if (ns > drawMax) drawMax = ns;
+		absolutetime_to_nanoseconds(dbgDraw - dbgEntry, &ns);
+		holdNs += ns; if (ns > holdMax) holdMax = ns;
+		absolutetime_to_nanoseconds(dbgBeat - dbgDraw, &ns);
+		beatNs += ns; if (ns > beatMax) beatMax = ns;
+		absolutetime_to_nanoseconds(now - dbgBeat, &ns);
+		postNs += ns; if (ns > postMax) postMax = ns;
+		absolutetime_to_nanoseconds(now - dbgEntry, &ns);
+		totalNs += ns; if (ns > totalMax) totalMax = ns;
+		n++;
+		if (at == 0) {
+			at = now;
+		}
+		absolutetime_to_nanoseconds(now - at, &span);
+		if (span >= 2ull * NSEC_PER_SEC) {
+			scanSay("fb show: n=%u; waitGPU=%llu/%llu us; draw=%llu/%llu us; hold=%llu/%llu us; beat=%llu/%llu us; "
+			    "post=%llu/%llu us; total=%llu/%llu us\n", n,
+			    (unsigned long long)(gpuNs / n / 1000), (unsigned long long)(gpuMax / 1000),
+			    (unsigned long long)(drawNs / n / 1000), (unsigned long long)(drawMax / 1000),
+			    (unsigned long long)(holdNs / n / 1000), (unsigned long long)(holdMax / 1000),
+			    (unsigned long long)(beatNs / n / 1000), (unsigned long long)(beatMax / 1000),
+			    (unsigned long long)(postNs / n / 1000), (unsigned long long)(postMax / 1000),
+			    (unsigned long long)(totalNs / n / 1000), (unsigned long long)(totalMax / 1000));
+			at = now; n = 0;
+			gpuNs = gpuMax = drawNs = drawMax = holdNs = holdMax = beatNs = beatMax = postNs = postMax = totalNs = totalMax = 0;
+		}
+	}
 }
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
