@@ -165,6 +165,18 @@ int hakios_mfc_carve(uint64_t bytes, uint64_t * phys);
 void hakios_mfc_uncarve(uint64_t phys);
 int hakios_surface_mfc_frame(uint32_t sid, uint64_t * y, uint64_t * uv, uint32_t * y_stride, uint32_t * uv_stride, uint32_t * y_bytes, uint32_t * uv_bytes);
 void hakios_surface_written(uint32_t sid);
+void FlushPoC_DcacheRegion(vm_offset_t va, size_t length);      /* bsd/sys/hakios.xnu.h, osfmk/arm64/caches_asm.s */
+}
+/*
+ * (gl1286) A pool surface is read by the processor only through its cached scanReadMap (readPixels()):
+ * the GPU wrote it without the processors' caches, so stale lines have to be dropped before every read.
+ */
+void
+MiniIOSurfaceSyncRead(MiniIOSurface * s)
+{
+	if (s != NULL && s->scanPhys != 0 && !s->scanMFC && s->scanReadPixels != NULL && s->info.allocSize != 0) {
+		FlushPoC_DcacheRegion((vm_offset_t) s->scanReadPixels, s->info.allocSize);
+	}
 }
 static uint32_t gScanoutWidth, gScanoutHeight;
 static uint32_t gScanoutMade, gScanoutRefused;
@@ -417,6 +429,8 @@ MiniIOSurface::free(void)
 	OSSafeReleaseNULL(clientMap);
 	if (scanPhys != 0) {
 		/* (the display holds a surface it shows: nobody scans this memory out any more) */
+		OSSafeReleaseNULL(scanReadMap);
+		scanReadPixels = NULL;
 		OSSafeReleaseNULL(scanMap);
 		OSSafeReleaseNULL(scan);
 		if (scanMFC) {
@@ -780,11 +794,20 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 			s->scan = IOMemoryDescriptor::withPhysicalAddress((IOPhysicalAddress) phys, alloc, kIODirectionInOut);
 			s->scanMap = s->scan != NULL ? s->scan->createMappingInTask(kernel_task, 0, kIOMapAnywhere |
 			    kIOMapWriteCombineCache) : NULL;
-			if (s->scanMap == NULL) {
+			/*
+			 * (gl1286) The cached read mapping the frame buffer copies single-layer frames out of
+			 * (MiniIOSurfaceSyncRead() invalidates it first; the display controller still scans the physical
+			 * pixels directly, and the GPU does not go through the processors' caches).
+			 */
+			s->scanReadMap = s->scanMap != NULL ? s->scan->createMappingInTask(kernel_task, 0, kIOMapAnywhere) : NULL;
+			if (s->scanMap == NULL || s->scanReadMap == NULL) {
+				OSSafeReleaseNULL(s->scanReadMap);
+				OSSafeReleaseNULL(s->scanMap);
 				OSSafeReleaseNULL(s->scan);
 				hakios_scanout_uncarve(phys);
 			} else {
 				s->scanPhys = phys;
+				s->scanReadPixels = (uint8_t *) s->scanReadMap->getVirtualAddress();
 				bzero((void *) s->scanMap->getVirtualAddress(), alloc);
 			}
 		}

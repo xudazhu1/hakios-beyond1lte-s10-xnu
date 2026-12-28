@@ -124,6 +124,13 @@ public:
 	 */
 	IOMemoryDescriptor *            scan;
 	IOMemoryMap *                   scanMap;
+	/*
+	 * (gl1286) A second, cached kernel mapping of the same pixels for the processor to copy out of
+	 * (MiniIOSurfaceSyncRead() drops stale cache lines before a read; the write-combined scanMap is kept
+	 * for writes and the frame buffer's own draws). NULL for ordinary surfaces (their kpixels is cached).
+	 */
+	IOMemoryMap *                   scanReadMap;
+	uint8_t *                       scanReadPixels;
 	uint64_t                        scanPhys;
 	bool                            scanMFC;        /* (the same, of the video decoder's memory: mfc_zc; a frame of video, never the display's) */
 	uint32_t                        drawn;          /* the GPU's last submission that names the pixels (0: none; hakios.gpu.cpp) */
@@ -183,6 +190,12 @@ public:
 	{
 		return kpixels + info.offset;
 	}
+	/* (gl1286) where the processor reads the pixels from: the cached mapping when the surface has one. */
+	uint8_t *
+	readPixels(void) const
+	{
+		return (scanReadPixels != NULL ? scanReadPixels : kpixels) + info.offset;
+	}
 	void updateValuesState(void);
 };
 
@@ -223,6 +236,8 @@ bool            MiniIOSurfaceLines(MiniIOSurface * surface, uint32_t * seed);
 void            MiniIOSurfaceCleaned(MiniIOSurface * surface, uint32_t seed);
 /* The display holds a surface on the panel (+1) and lets go of it (-1): its use count, as IOSurfaceIsInUse() reads it. */
 void            MiniIOSurfaceUse(MiniIOSurface * surface, int delta);
+/* (gl1286) Before the processor reads a surface with a cached read mapping: drop stale lines of its pixels (a device wrote them). */
+void            MiniIOSurfaceSyncRead(MiniIOSurface * surface);
 /* A Mach send right for the surface in the task (what IOSurfaceCreateMachPort gives); 0 on failure. */
 mach_port_name_t MiniIOSurfaceMakeSendRight(task_t task, MiniIOSurface * surface);
 

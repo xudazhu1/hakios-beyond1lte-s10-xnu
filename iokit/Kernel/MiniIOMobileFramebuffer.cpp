@@ -2029,6 +2029,8 @@ IOMobileFramebuffer::drawLayer(MiniIOSurface * s, const int32_t * src, const int
 	if (fZcFrame) {
 		return;                         /* (fb_zc: the display controller reads the surface itself) */
 	}
+	/* (gl1286) pool surfaces are read through their cached mapping: drop lines the GPU's writes did not touch */
+	MiniIOSurfaceSyncRead(s);
 
 	if (sw <= 0 || sh <= 0) {
 		sx = sy = 0;
@@ -2117,7 +2119,7 @@ IOMobileFramebuffer::drawLayer(MiniIOSurface * s, const int32_t * src, const int
 			fColumn[x] = (uint32_t) (sx + (int64_t) (x - px0) * sw / (px1 - px0));
 		}
 	}
-	job.pixels = s->pixels();
+	job.pixels = s->readPixels();
 	job.stride = s->info.bytesPerRow;
 	job.sx = sx;
 	job.sy = sy;
@@ -2807,7 +2809,8 @@ IOMobileFramebuffer::scanBegin(bool covered)
 			uint8_t * to = fBase + (size_t) y * fRowBytes;
 
 			if (shown != NULL) {
-				memcpy(to, shown->pixels() + (size_t) y * shown->info.bytesPerRow, (size_t) fPanelWidth * 4);
+				MiniIOSurfaceSyncRead(shown);
+				memcpy(to, shown->readPixels() + (size_t) y * shown->info.bytesPerRow, (size_t) fPanelWidth * 4);
 			} else if (fScanFront < fScanCount) {
 				memcpy(to, fScanBase[fScanFront] + (size_t) y * fRowBytes, (size_t) fPanelWidth * 4);
 			} else {
@@ -2950,98 +2953,18 @@ IOMobileFramebuffer::zcLetGo(MiniIOSurface ** which)
 }
 
 /*
- * fb_zc: a frame shown with nothing copied, if it is one that can be: its only layer, the whole of a surface of the
- * scan-out pool, over the whole display, and not the surface on the panel now or about to be (CoreAnimation drawing
- * again into what is shown: that frame is copied, so that what reaches the panel is whole). False: copy it.
+ * (gl1286) Single-layer frames are no longer scanned out in place. The display controller is given the three scan-out
+ * buffers of fb_dpp in turn (triple buffering): a single-layer swap is copied there by drawLayer(), from the pool
+ * surface's cached read mapping (MiniIOSurface::readPixels(), invalidated by MiniIOSurfaceSyncRead()), so the surface
+ * CoreAnimation draws into is never the one the controller scans. That removes the panelRead wait which made the
+ * system UI (gl1284/gl1285) drop to 40-odd frames, and keeps the picture whole (as fb_zc=0's copy path did, which was
+ * full rate on the system UI). Double-layer frames keep fb_planes' zero-copy in planeShow(). False: copy this frame.
  */
 bool
-IOMobileFramebuffer::zcShow(const uint8_t * swap, MiniIOSurface ** surfaces)
+IOMobileFramebuffer::zcShow(const uint8_t * swap __unused, MiniIOSurface ** surfaces __unused)
 {
-	MiniIOSurface * s = surfaces[0];
-	int32_t src[4], dst[4];
-	uint64_t began, waited;
-
-	if (!gZeroCopy || fScanMode != 2 || s == NULL || s->scanPhys == 0 || s->scanMFC) {
-		return false;
-	}
-	for (unsigned i = 0; i < 4; i++) {
-		if (i == fFpsZcSurfaceCount) {
-			fFpsZcSurfaces[fFpsZcSurfaceCount++] = s->sid;
-			break;
-		}
-		if (fFpsZcSurfaces[i] == s->sid) {
-			break;
-		}
-	}
-	for (unsigned layer = 1; layer < SWAP_LAYERS; layer++) {
-		if (swapWord(swap, SWAP_SURFACE(layer)) != 0) {
-			fFpsZcCopied++;
-			return false;
-		}
-	}
-	memcpy(src, swap + SWAP_SOURCE(0), sizeof(src));
-	memcpy(dst, swap + SWAP_DEST(0), sizeof(dst));
-	if (s->info.width != fWidth || s->info.height != fHeight || s->info.bytesPerElement != 4 || s->info.planeCount != 0 ||
-	    !(src[2] <= 0 || src[3] <= 0 || (src[0] == 0 && src[1] == 0 && (uint32_t) src[2] == fWidth &&
-	    (uint32_t) src[3] == fHeight)) || !(dst[2] <= 0 || dst[3] <= 0 || (dst[0] == 0 && dst[1] == 0 &&
-	    (uint32_t) dst[2] == fWidth && (uint32_t) dst[3] == fHeight))) {
-		fFpsZcCopied++;
-		return false;
-	}
-	if (gZcHold & 2) {
-		(void) scanPoll();
-	}
-	/* (not while fb_planes' lower window shows, or will: the flip below takes it away, the surface is shown again alone) */
-	if (!planeShown() && (s == fZcPending || (s == fZcFront && !flipAsked()))) {
-		fFpsZcBusy++;
-		if (gZcHold & 2) {
-			/*
-			 * Drawn into the surface the panel reads now, or will from the next refresh on: it is shown already, as it
-			 * is. A copy would show the same picture a refresh later, and cost the presenter 5 to 9 ms.
-			 */
-			fFpsZcAgain++;
-			fFpsZc++;
-			return true;
-		}
-		fFpsZcCopied++;
-		return false;
-	}
-	if (s == fZcFront && !(gZcHold & 2)) {
-		fFpsZcBusy++;
-		fFpsZcCopied++;
-		return false;
-	}
-	/* (fb_zc_hold 2: the surface on the panel, a copy of an older frame flipped to over it: shown again once that is taken) */
-	began = mach_absolute_time();
-	if (!scanLatch()) {
-		return false;
-	}
-	s = MiniIOSurfaceCopy(s->sid);          /* (held for as long as it is on the panel) */
-	if (s == NULL) {
-		return false;
-	}
-	MiniIOSurfaceUse(s, 1);
-	__asm__ volatile ("dsb sy" ::: "memory");
-	if (hakios_scanout_show(s->scanPhys + s->info.offset, s->info.bytesPerRow) != 0) {
-		MiniIOSurfaceUse(s, -1);
-		MiniIOSurfaceDrop(s);
-		fFpsZcCopied++;
-		return false;
-	}
-	fZcPending = s;
-	/* (gl1285: panelRead is raised for s by scanTaken() when the controller actually starts scanning it) */
-	fPlaneAsked = true;                     /* (hakios_scanout_show() takes fb_planes' lower window away) */
-	fPlanePending = NO_BUFFER;
-	fFpsZc++;
-	if (!fZcSaid) {
-		fZcSaid = true;
-		scanSay("MiniIOMobileFramebuffer: fb_zc: the first frame scanned out as it is: surface %u at %#llx, %u bytes a row\n",
-		    s->sid, s->scanPhys + s->info.offset, s->info.bytesPerRow);
-	}
-	waited = mach_absolute_time() - began;
-	fFpsWait += waited;
-	fFpsWaitMax = waited > fFpsWaitMax ? waited : fFpsWaitMax;
-	return true;
+	fFpsZcCopied++;
+	return false;
 }
 
 /* Back to drawing into the boot framebuffer, which the display controller shows again. (The buffers are kept.) */
@@ -3399,7 +3322,9 @@ IOMobileFramebuffer::drawOver(const uint8_t * swap, MiniIOSurface ** surfaces)
 		dst[3] = (int32_t) fHeight;
 	}
 	const int32_t lx0 = dst[0], ly0 = dst[1], lx1 = dst[0] + dst[2], ly1 = dst[1] + dst[3];
-	const uint8_t * lp = lower->pixels(), * up = upper->pixels();
+	MiniIOSurfaceSyncRead(lower);
+	MiniIOSurfaceSyncRead(upper);
+	const uint8_t * lp = lower->readPixels(), * up = upper->readPixels();
 	const uint32_t lstride = lower->info.bytesPerRow, ustride = upper->info.bytesPerRow;
 
 	whole = !(fOverBuf[b].valid && fOverBuf[b].sid == upper->sid && fOverBuf[b].seed == seed && fOverBuf[b].mali == mali &&
