@@ -591,8 +591,8 @@ static TUNABLE(uint32_t, gFpsLog, "fps_log", 0);
  * ordinary memory, or the very surface on the panel drawn into again -- is copied as before. fps_log says how many went
  * which way ("zc: N in place, N copied, N into the one shown").
  */
-/* (gl1282) off by default for an A/B test of the system UI's frame rate (on since gl1277): fb_zc=1 asks for it */
-static TUNABLE(uint32_t, gZeroCopy, "fb_zc", 0);
+/* (gl1283) on by default again, after gl1282 (off) showed fb_zc is what made the system UI drop frames; fb_zc=0 still turns it off */
+static TUNABLE(uint32_t, gZeroCopy, "fb_zc", 1);
 /*
  * Boot-arg fb_planes (with fb_dpp=1 and fb_zc=1; 1 by default, 0 turns it off): a frame of two layers -- a layer
  * CoreAnimation detached from its picture (a CAMetalLayer's drawable: Maps' map, MAME4iOS's game, PPSSPP's screen) under
@@ -2746,7 +2746,15 @@ IOMobileFramebuffer::scanSetup(void)
 	(void) PE_parse_boot_argn("fb_rt", &gRenderRT, sizeof(gRenderRT));
 	(void) PE_parse_boot_argn("fb_rt_us", &gRenderRTMicros, sizeof(gRenderRTMicros));
 	if (gZeroCopy && want == 2 && carve) {
-		gSwapWait = 1;                  /* (the GPU must not draw into the surface the DECON reads) */
+		/*
+		 * (gl1283) Not gSwapWait = 1 here. With it SwapWait waits for the swap's flip to be taken, which fb_zc only
+		 * submits in show() and the DECON takes at the next refresh: CoreAnimation draws its next frame only once
+		 * that is answered (the note on fb_swapwait), from the refresh on, and every frame that misses the next
+		 * refresh by a little costs two (the system UI's 30 frames a second on the S10, gl1280/gl1281; the window
+		 * server's own frames in the log were 7 to 10 ms each). SwapWait answers at once here as it does with
+		 * fb_zc=0 (gl1282's 60 frames a second) and fb_zc_hold keeps the surface the DECON reads in use; the
+		 * boot-arg fb_swapwait below still turns the wait on when asked for.
+		 */
 		MiniIOSurfaceScanout(fWidth, fHeight);
 		scanSay("MiniIOMobileFramebuffer: fb_zc: the window server's display surfaces (%ux%u 'BGRA') made of the scan-out "
 		    "pool from now on, and scanned out as they are\n", fWidth, fHeight);
