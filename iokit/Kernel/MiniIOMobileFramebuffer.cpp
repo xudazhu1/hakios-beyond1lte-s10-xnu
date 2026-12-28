@@ -3331,6 +3331,7 @@ IOMobileFramebuffer::drawOver(const uint8_t * swap, MiniIOSurface ** surfaces)
 	uint32_t cols = (fWidth + OVER_TILE - 1) / OVER_TILE, rows = (fHeight + OVER_TILE - 1) / OVER_TILE;
 	uint32_t seed = upper->shared()->seed;
 	uint64_t mali = upper->maliSeq, began = mach_absolute_time(), read = 0, skipped = 0;
+	uint64_t dbgOverPx = 0, dbgOverZero = 0, dbgOverFull = 0, dbgOverMixed = 0;
 	unsigned b = fScanTarget;
 	int32_t src[4], dst[4];
 	bool whole;
@@ -3419,42 +3420,89 @@ IOMobileFramebuffer::drawOver(const uint8_t * swap, MiniIOSurface ** surfaces)
 				const uint32_t * under = rowUnder ?
 				    (const uint32_t *) (lp + (size_t) (src[1] + y - ly0) * lstride) + src[0] - lx0 : NULL;
 				const uint32_t * row = fOverRow - ax0;
+				int32_t cx0 = ax0, cx1 = ax0;
 
 				memcpy(fOverRow, up + (size_t) y * ustride + (size_t) ax0 * 4, (size_t) (ax1 - ax0) * 4);
 				/*
-				 * (gl1275) Clear pixels over the lower layer: fBase holds the lower layer there already, so
-				 * a clear head of the row is skipped, four pixels (two 64-bit words) at a time, and a clear
-				 * row costs nothing. Only whole rows inside the lower layer's span take this path.
+				 * (gl1276) Over the lower layer fBase holds its pixels already, so only the upper layer's
+				 * non-transparent pixels are drawn: alpha==0 pixels are skipped (two at a time with one
+				 * 64-bit test), a run of opaque pixels is copied whole, and only mixed pixels go through
+				 * over(). Columns outside the lower layer are drawn as before.
 				 */
-				int32_t first = ax0;
+				if (under != NULL) {
+					cx0 = ax0 > lx0 ? ax0 : lx0;
+					cx1 = ax1 < lx1 ? ax1 : lx1;
+					if (cx1 < cx0) {
+						cx1 = cx0;
+					}
+					dbgOverPx += (uint64_t) (cx1 - cx0);
+				}
+				for (int32_t x = ax0; x < cx0;) {
+					uint32_t pixel = row[x], alpha = pixel >> 24;
 
-				if (under != NULL && ax0 >= lx0 && ax1 <= lx1) {
-					const uint32_t * p = fOverRow;
-					uint32_t k = 0, n = (uint32_t) (ax1 - ax0);
+					if (alpha == 255) {
+						int32_t end = x + 1;
 
-					while (k + 4 <= n) {
-						uint64_t a, b;
-
-						memcpy(&a, p + k, 8);
-						memcpy(&b, p + k + 2, 8);
-						if (a | b) {
-							break;
+						while (end < cx0 && (row[end] >> 24) == 255) {
+							end++;
 						}
-						k += 4;
-					}
-					while (k < n && p[k] == 0) {
-						k++;
-					}
-					if (k == n) {
-						opaque = false;
+						memcpy(to + x, row + x, (size_t) (end - x) * 4);
+						clear = false;
+						x = end;
 						continue;
 					}
-					if (k != 0) {
-						opaque = false;
-						first = ax0 + (int32_t) k;
-					}
+					opaque = false;
+					clear = clear && pixel == 0;
+					to[x] = over(pixel, 0);
+					x++;
 				}
-				for (int32_t x = first; x < ax1;) {
+				for (int32_t x = cx0; x < cx1;) {
+					uint32_t pixel, alpha;
+
+					if (x + 1 < cx1) {
+						uint64_t two;
+
+						memcpy(&two, row + x, 8);
+						if ((two & 0xff000000ff000000ull) == 0) {
+							if (two != 0) {
+								clear = false;
+							}
+							opaque = false;
+							dbgOverZero += 2;
+							x += 2;
+							continue;
+						}
+					}
+					pixel = row[x];
+					alpha = pixel >> 24;
+					if (alpha == 0) {
+						if (pixel != 0) {
+							clear = false;
+						}
+						opaque = false;
+						dbgOverZero++;
+						x++;
+						continue;
+					}
+					if (alpha == 255) {
+						int32_t end = x + 1;
+
+						while (end < cx1 && (row[end] >> 24) == 255) {
+							end++;
+						}
+						memcpy(to + x, row + x, (size_t) (end - x) * 4);
+						clear = false;
+						dbgOverFull += (uint64_t) (end - x);
+						x = end;
+						continue;
+					}
+					opaque = false;
+					clear = false;
+					to[x] = over(pixel, under[x]);
+					dbgOverMixed++;
+					x++;
+				}
+				for (int32_t x = cx1; x < ax1;) {
 					uint32_t pixel = row[x], alpha = pixel >> 24;
 
 					if (alpha == 255) {
@@ -3470,13 +3518,7 @@ IOMobileFramebuffer::drawOver(const uint8_t * swap, MiniIOSurface ** surfaces)
 					}
 					opaque = false;
 					clear = clear && pixel == 0;
-					if (under != NULL && x >= lx0 && x < lx1) {
-						if (alpha != 0) {
-							to[x] = over(pixel, under[x]);
-						}
-					} else {
-						to[x] = over(pixel, 0);
-					}
+					to[x] = over(pixel, 0);
 					x++;
 				}
 			}
@@ -3499,6 +3541,35 @@ IOMobileFramebuffer::drawOver(const uint8_t * swap, MiniIOSurface ** surfaces)
 	fStatOverRead += read;
 	fStatOverSkipped += skipped;
 	fStatOverTime += mach_absolute_time() - began;
+	/* (gl1276, temporary) what the upper layer holds and what drawOver() costs, every two seconds */
+	{
+		static uint64_t at, frames, wholeN, px, zero, full, mixed, totalNs;
+		uint64_t now = mach_absolute_time(), ns, span;
+
+		absolutetime_to_nanoseconds(now - began, &ns);
+		totalNs += ns;
+		frames++;
+		wholeN += whole ? 1 : 0;
+		px += dbgOverPx;
+		zero += dbgOverZero;
+		full += dbgOverFull;
+		mixed += dbgOverMixed;
+		if (at == 0) {
+			at = now;
+		}
+		absolutetime_to_nanoseconds(now - at, &span);
+		if (span >= 2ull * NSEC_PER_SEC) {
+			uint64_t denom = frames != 0 ? frames : 1;
+
+			scanSay("fb over: n=%llu whole=%llu; px/frame=%llu alpha0=%llu a255=%llu mixed=%llu; %llu us/frame\n",
+			    (unsigned long long) frames, (unsigned long long) wholeN,
+			    (unsigned long long) (px / denom), (unsigned long long) (zero / denom),
+			    (unsigned long long) (full / denom), (unsigned long long) (mixed / denom),
+			    (unsigned long long) (totalNs / denom / 1000));
+			at = now;
+			frames = wholeN = px = zero = full = mixed = totalNs = 0;
+		}
+	}
 	return true;
 }
 
