@@ -895,6 +895,12 @@ public:
 	uint32_t        fStatSettled;           /* frames drawn again, filtered, once they stood still (fb_filter=2) */
 	uint64_t        fStatBeatWait;
 	uint32_t        fStatSurfaces[8];       /* the first different surfaces the bottom layer was given */
+	/* (gl1290, temporary diagnostics) the bottom layer's surfaces seen since the last fb show line,
+	 * and the waitGPU timeouts there: how many, the surface, its last Mali job and its seed */
+	uint32_t        fDbgSids[8];
+	uint32_t        fDbgSidCount, fDbgWaitTimeouts, fDbgWaitSid;
+	uint64_t        fDbgWaitSeq;
+	uint32_t        fDbgWaitSeed;
 	uint32_t        fStatHeld, fStatLost;   /* swaps that waited for the one before; that gave up waiting */
 	uint64_t        fSwapTime;              /* when the last swap was handed over */
 	uint32_t        fStatSwapsLate;         /* swaps that came more than a refresh and a quarter after the one before (and no pause) */
@@ -1305,6 +1311,11 @@ IOMobileFramebuffer::start(IOService * provider)
 	}
 	fLock = IOLockAlloc();
 	fSwapLock = IOLockAlloc();
+	/* (gl1290, temporary diagnostics) start the fb show extras from nothing (the object is not bzero'd) */
+	bzero(fDbgSids, sizeof(fDbgSids));
+	fDbgSidCount = fDbgWaitTimeouts = fDbgWaitSid = 0;
+	fDbgWaitSeq = 0;
+	fDbgWaitSeed = 0;
 	if (panel_thread_start(&IOMobileFramebuffer::presenterMain, this, &thread) != KERN_SUCCESS) {
 		IOLog("MiniIOMobileFramebuffer: no thread to put frames on the panel with\n");
 		return false;
@@ -3694,8 +3705,19 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			continue;
 		}
 		if (surfaces[layer] != NULL && !MiniIOSurfaceDrawn(surfaces[layer], SWAP_GPU_MS)) {
-			IOLog("MiniIOMobileFramebuffer: swap %u: the GPU is not done with surface %u after %u ms; shown as it is\n",
-			    swapWord(swap, SWAP_ID), swapWord(swap, SWAP_SURFACE(layer)), SWAP_GPU_MS);
+			/* (gl1290, temporary diagnostics) said on the serial log too, with the surface's identity
+			 * and its last Mali job, so a frame shown before the GPU finished it can be matched to a job */
+			MiniIOSurface * ws = surfaces[layer];
+			uint32_t wseed = ws->kbase != NULL ? ws->shared()->seed : 0;
+
+			scanSay("MiniIOMobileFramebuffer: swap %u: the GPU is not done with surface %u (maliSeq %llu, drawn %u, "
+			    "seed %#x, clean %#x) after %u ms; shown as it is\n", swapWord(swap, SWAP_ID),
+			    swapWord(swap, SWAP_SURFACE(layer)), (unsigned long long) ws->maliSeq, ws->drawn,
+			    wseed, ws->cleanSeed, SWAP_GPU_MS);
+			fDbgWaitTimeouts++;
+			fDbgWaitSid = ws->sid;
+			fDbgWaitSeq = ws->maliSeq;
+			fDbgWaitSeed = wseed;
 			undrawn++;
 		}
 	}
@@ -3811,6 +3833,19 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			if (fStatSurfaces[i] == 0 || fStatSurfaces[i] == sid) {
 				fStatSurfaces[i] = sid;
 				break;
+			}
+		}
+		if (layer == 0 && sid != 0 && fDbgSidCount < 8) {
+			/* (gl1290, temporary diagnostics) which surfaces the bottom layer is given in this fb show window */
+			bool seen = false;
+
+			for (unsigned di = 0; di < fDbgSidCount; di++) {
+				if (fDbgSids[di] == sid) {
+					seen = true;
+				}
+			}
+			if (!seen) {
+				fDbgSids[fDbgSidCount++] = sid;
 			}
 		}
 		if (sid == 0) {
@@ -4090,8 +4125,18 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		}
 		absolutetime_to_nanoseconds(now - at, &span);
 		if (span >= 2ull * NSEC_PER_SEC) {
+			char sids[48] = "-";
+			size_t sat = 0;
+
+			if (fDbgSidCount != 0) {
+				sids[0] = '\0';
+				for (unsigned si = 0; si < fDbgSidCount && si < 4; si++) {
+					sat += (size_t) snprintf(sids + sat, sizeof(sids) - sat, "%s%u",
+					    si != 0 ? "," : "", fDbgSids[si]);
+				}
+			}
 			scanSay("fb show: n=%u; waitGPU=%llu/%llu; scan=%llu/%llu; copy=%llu/%llu; hold=%llu/%llu; beat=%llu/%llu; "
-			    "post=%llu/%llu; total=%llu/%llu us; over=%u l1=%u l2=%u\n", n,
+			    "post=%llu/%llu; total=%llu/%llu us; over=%u l1=%u l2=%u; sids=%s; wg=%u/%u/%llu/%#x\n", n,
 			    (unsigned long long)(gpuNs / n / 1000), (unsigned long long)(gpuMax / 1000),
 			    (unsigned long long)(scanNs / n / 1000), (unsigned long long)(scanMax / 1000),
 			    (unsigned long long)(copyNs / n / 1000), (unsigned long long)(copyMax / 1000),
@@ -4099,10 +4144,15 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			    (unsigned long long)(beatNs / n / 1000), (unsigned long long)(beatMax / 1000),
 			    (unsigned long long)(postNs / n / 1000), (unsigned long long)(postMax / 1000),
 			    (unsigned long long)(totalNs / n / 1000), (unsigned long long)(totalMax / 1000),
-			    over, l1, l2);
+			    over, l1, l2, sids, fDbgWaitTimeouts, fDbgWaitSid,
+			    (unsigned long long) fDbgWaitSeq, fDbgWaitSeed);
 			at = now; n = over = l1 = l2 = 0;
 			gpuNs = gpuMax = scanNs = scanMax = copyNs = copyMax = drawNs = drawMax = holdNs = holdMax =
 			    beatNs = beatMax = postNs = postMax = totalNs = totalMax = 0;
+			fDbgSidCount = 0;
+			fDbgWaitTimeouts = fDbgWaitSid = 0;
+			fDbgWaitSeq = 0;
+			fDbgWaitSeed = 0;
 		}
 	}
 }
