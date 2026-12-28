@@ -3911,13 +3911,14 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	}
 	dbgCopy = mach_absolute_time();
 	/*
-	 * (gl1273) The layer surfaces have been copied into the scan-out buffer by now; the FPS overlay and
-	 * the publish that follow draw into fBase and do not read them. Let the next frame's GPU write them
-	 * while the overlay is drawn instead of holding submissions off until the end of show(). The
-	 * in-place paths (fb_zc/fb_planes) and a recording that reads the layer surfaces keep the old hold.
+	 * (gl1273, gl1281) The layer surfaces have been read by now -- copied into the scan-out buffer, or
+	 * (fb_zc/fb_planes, in place) handed to the display controller as they are -- and the FPS overlay
+	 * and the publish that follow draw into fBase and do not read them. Let the next frame's GPU write
+	 * them while the beat is waited out instead of holding submissions off until the end of show();
+	 * a recording that reads the layer surfaces (fRecBase) keeps the old hold.
 	 */
 	dbgDraw = mach_absolute_time();
-	if (!inPlace && fRecBase == NULL) {
+	if (fRecBase == NULL) {
 		displayRead.release();
 	}
 	/*
