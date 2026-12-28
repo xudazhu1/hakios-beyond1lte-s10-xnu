@@ -3794,6 +3794,15 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			}
 		}
 	}
+	/*
+	 * (gl1273) The layer surfaces have been copied into the scan-out buffer by now; the FPS overlay and
+	 * the publish that follow draw into fBase and do not read them. Let the next frame's GPU write them
+	 * while the overlay is drawn instead of holding submissions off until the end of show(). The
+	 * in-place paths (fb_zc/fb_planes) and a recording that reads the layer surfaces keep the old hold.
+	 */
+	if (!inPlace && fRecBase == NULL) {
+		displayRead.release();
+	}
 	fpsOsdTick();
 	fpsOsdDraw(fBase, fPanelWidth, fPanelHeight, fRowBytes);
 	drawn = mach_absolute_time();
