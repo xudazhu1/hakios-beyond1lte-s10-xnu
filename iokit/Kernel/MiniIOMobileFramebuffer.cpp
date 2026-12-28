@@ -895,12 +895,6 @@ public:
 	uint32_t        fStatSettled;           /* frames drawn again, filtered, once they stood still (fb_filter=2) */
 	uint64_t        fStatBeatWait;
 	uint32_t        fStatSurfaces[8];       /* the first different surfaces the bottom layer was given */
-	/* (gl1290, temporary diagnostics) the bottom layer's surfaces seen since the last fb show line,
-	 * and the waitGPU timeouts there: how many, the surface, its last Mali job and its seed */
-	uint32_t        fDbgSids[8];
-	uint32_t        fDbgSidCount, fDbgWaitTimeouts, fDbgWaitSid;
-	uint64_t        fDbgWaitSeq;
-	uint32_t        fDbgWaitSeed;
 	uint32_t        fStatHeld, fStatLost;   /* swaps that waited for the one before; that gave up waiting */
 	uint64_t        fSwapTime;              /* when the last swap was handed over */
 	uint32_t        fStatSwapsLate;         /* swaps that came more than a refresh and a quarter after the one before (and no pause) */
@@ -1311,11 +1305,6 @@ IOMobileFramebuffer::start(IOService * provider)
 	}
 	fLock = IOLockAlloc();
 	fSwapLock = IOLockAlloc();
-	/* (gl1290, temporary diagnostics) start the fb show extras from nothing (the object is not bzero'd) */
-	bzero(fDbgSids, sizeof(fDbgSids));
-	fDbgSidCount = fDbgWaitTimeouts = fDbgWaitSid = 0;
-	fDbgWaitSeq = 0;
-	fDbgWaitSeed = 0;
 	if (panel_thread_start(&IOMobileFramebuffer::presenterMain, this, &thread) != KERN_SUCCESS) {
 		IOLog("MiniIOMobileFramebuffer: no thread to put frames on the panel with\n");
 		return false;
@@ -2376,7 +2365,6 @@ IOMobileFramebuffer::swapSource(void)
 	mach_msg_type_number_t count = THREAD_TIME_CONSTRAINT_POLICY_COUNT;
 	boolean_t notRealTime = TRUE;
 	uint32_t bg, tier, cls;
-	char name[32] = "?";
 
 	if (thread_policy_get(thread, THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t) &rt, &count, &notRealTime) != KERN_SUCCESS) {
 		notRealTime = TRUE;
@@ -2389,10 +2377,6 @@ IOMobileFramebuffer::swapSource(void)
 	}
 	fSwapThread = thread;
 	fSwapClass = cls;
-	proc_selfname(name, sizeof(name));
-	scanSay("fps(" HAKIOS_GL_VERSION "): the swaps come from %s[%d], thread %#llx: %s, %s, latency tier %u; timer coalescing %s\n", name,
-	    proc_selfpid(), thread_tid(thread), notRealTime ? "not real-time" : "real-time", bg ? "in the background (DARWIN_BG)" :
-	    "not in the background", tier, mach_timer_coalescing_enabled ? "ON: its timers may fire late" : "off");
 }
 
 /*
@@ -2407,8 +2391,6 @@ IOMobileFramebuffer::renderThread(void)
 	thread_t thread = current_thread();
 	thread_time_constraint_policy_data_t rt;
 	uint64_t period, work;
-	kern_return_t kr;
-	char name[32] = "?";
 
 	if (thread == fRTThread) {
 		return;
@@ -2422,10 +2404,7 @@ IOMobileFramebuffer::renderThread(void)
 	rt.computation = (uint32_t) work;
 	rt.constraint = (uint32_t) period;
 	rt.preemptible = TRUE;
-	kr = thread_policy_set(thread, THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t) &rt, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
-	proc_selfname(name, sizeof(name));
-	scanSay("MiniIOMobileFramebuffer: fb_rt: %s[%d] thread %#llx made real-time (%llu us of every %llu): %d\n", name,
-	    proc_selfpid(), thread_tid(thread), micros(work), micros(period), kr);
+	(void) thread_policy_set(thread, THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t) &rt, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
 }
 
 /* SwapWait: swap `id` is on the panel (or never will be): whoever waits for it, or for one before it, goes on */
@@ -3292,7 +3271,6 @@ IOMobileFramebuffer::drawOver(const uint8_t * swap, MiniIOSurface ** surfaces)
 	uint32_t cols = (fWidth + OVER_TILE - 1) / OVER_TILE, rows = (fHeight + OVER_TILE - 1) / OVER_TILE;
 	uint32_t seed = upper->shared()->seed;
 	uint64_t mali = upper->maliSeq, began = mach_absolute_time(), read = 0, skipped = 0;
-	uint64_t dbgOverPx = 0, dbgOverZero = 0, dbgOverFull = 0, dbgOverMixed = 0;
 	unsigned b = fScanTarget;
 	int32_t src[4], dst[4];
 	bool whole;
@@ -3398,7 +3376,6 @@ IOMobileFramebuffer::drawOver(const uint8_t * swap, MiniIOSurface ** surfaces)
 					if (cx1 < cx0) {
 						cx1 = cx0;
 					}
-					dbgOverPx += (uint64_t) (cx1 - cx0);
 				}
 				for (int32_t x = ax0; x < cx0;) {
 					uint32_t pixel = row[x], alpha = pixel >> 24;
@@ -3431,7 +3408,6 @@ IOMobileFramebuffer::drawOver(const uint8_t * swap, MiniIOSurface ** surfaces)
 								clear = false;
 							}
 							opaque = false;
-							dbgOverZero += 2;
 							x += 2;
 							continue;
 						}
@@ -3443,7 +3419,6 @@ IOMobileFramebuffer::drawOver(const uint8_t * swap, MiniIOSurface ** surfaces)
 							clear = false;
 						}
 						opaque = false;
-						dbgOverZero++;
 						x++;
 						continue;
 					}
@@ -3455,14 +3430,12 @@ IOMobileFramebuffer::drawOver(const uint8_t * swap, MiniIOSurface ** surfaces)
 						}
 						memcpy(to + x, row + x, (size_t) (end - x) * 4);
 						clear = false;
-						dbgOverFull += (uint64_t) (end - x);
 						x = end;
 						continue;
 					}
 					opaque = false;
 					clear = false;
 					to[x] = over(pixel, under[x]);
-					dbgOverMixed++;
 					x++;
 				}
 				for (int32_t x = cx1; x < ax1;) {
@@ -3504,35 +3477,6 @@ IOMobileFramebuffer::drawOver(const uint8_t * swap, MiniIOSurface ** surfaces)
 	fStatOverRead += read;
 	fStatOverSkipped += skipped;
 	fStatOverTime += mach_absolute_time() - began;
-	/* (gl1276, temporary) what the upper layer holds and what drawOver() costs, every two seconds */
-	{
-		static uint64_t at, frames, wholeN, px, zero, full, mixed, totalNs;
-		uint64_t now = mach_absolute_time(), ns, span;
-
-		absolutetime_to_nanoseconds(now - began, &ns);
-		totalNs += ns;
-		frames++;
-		wholeN += whole ? 1 : 0;
-		px += dbgOverPx;
-		zero += dbgOverZero;
-		full += dbgOverFull;
-		mixed += dbgOverMixed;
-		if (at == 0) {
-			at = now;
-		}
-		absolutetime_to_nanoseconds(now - at, &span);
-		if (span >= 2ull * NSEC_PER_SEC) {
-			uint64_t denom = frames != 0 ? frames : 1;
-
-			scanSay("fb over: n=%llu whole=%llu; px/frame=%llu alpha0=%llu a255=%llu mixed=%llu; %llu us/frame\n",
-			    (unsigned long long) frames, (unsigned long long) wholeN,
-			    (unsigned long long) (px / denom), (unsigned long long) (zero / denom),
-			    (unsigned long long) (full / denom), (unsigned long long) (mixed / denom),
-			    (unsigned long long) (totalNs / denom / 1000));
-			at = now;
-			frames = wholeN = px = zero = full = mixed = totalNs = 0;
-		}
-	}
 	return true;
 }
 
@@ -3692,10 +3636,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	uint32_t undrawn = 0;                   /* (fps_log: layers shown before the GPU was done with them) */
 	bool inPlace;                           /* (fb_zc: the surface scanned out as it is: drawLayer() draws nothing) */
 	bool osdOnSurface = false;              /* (gl1285: the FPS box went on the scanned surface, not fBase) */
-	bool report;
-	/* (gl1274, temporary diagnostics) time in each stage of a frame, printed every two seconds */
-	uint64_t dbgEntry = began, dbgGpu = 0, dbgScan = 0, dbgCopy = 0, dbgDraw = 0, dbgBeat = 0, beatNext = 0;
-	uint32_t dbgOver = 0;
+	uint64_t beatNext = 0;
 	bool beatWait = false;
 	DisplayReadHold displayRead(swap, surfaces);
 
@@ -3705,24 +3646,10 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			continue;
 		}
 		if (surfaces[layer] != NULL && !MiniIOSurfaceDrawn(surfaces[layer], SWAP_GPU_MS)) {
-			/* (gl1290, temporary diagnostics) said on the serial log too, with the surface's identity
-			 * and its last Mali job, so a frame shown before the GPU finished it can be matched to a job */
-			MiniIOSurface * ws = surfaces[layer];
-			uint32_t wseed = ws->kbase != NULL ? ws->shared()->seed : 0;
-
-			scanSay("MiniIOMobileFramebuffer: swap %u: the GPU is not done with surface %u (maliSeq %llu, drawn %u, "
-			    "seed %#x, clean %#x) after %u ms; shown as it is\n", swapWord(swap, SWAP_ID),
-			    swapWord(swap, SWAP_SURFACE(layer)), (unsigned long long) ws->maliSeq, ws->drawn,
-			    wseed, ws->cleanSeed, SWAP_GPU_MS);
-			fDbgWaitTimeouts++;
-			fDbgWaitSid = ws->sid;
-			fDbgWaitSeq = ws->maliSeq;
-			fDbgWaitSeed = wseed;
 			undrawn++;
 		}
 	}
-	dbgGpu = mach_absolute_time();
-	fStatWaiting += dbgGpu - began;
+	fStatWaiting += mach_absolute_time() - began;
 	began = ready = mach_absolute_time();
 	fBeamScan = fBeamIntf != 0 ? beamNextScan(began) : 0;
 	if (fBeamIntf != 0) {
@@ -3788,7 +3715,6 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		}
 	}
 	fFpsLastShow = began;
-	report = fSwapsShown < 8;
 	/*
 	 * fps_log: a frame from the very surface the frame before came from (CoreAnimation drawing again into what is being
 	 * shown: a picture half of one frame and half of the next, or one not drawn yet), and frames shown before the GPU
@@ -3808,17 +3734,10 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	fOverFrame = !inPlace && fGraphics && overEligible(swap, surfaces);
 	scanned = !inPlace && fGraphics && scanBegin(fOverFrame || coversDisplay(swap, surfaces, fWidth, fHeight));
 	fOverFrame = fOverFrame && scanned;
-	if (report) {
-		IOLog("MiniIOMobileFramebuffer: swap %u (#%u): surfaces %u %u %u %u, layers set 0x%x cleared 0x%x\n",
-		    swapWord(swap, SWAP_ID), fSwapsShown, swapWord(swap, SWAP_SURFACE(0)), swapWord(swap, SWAP_SURFACE(1)),
-		    swapWord(swap, SWAP_SURFACE(2)), swapWord(swap, SWAP_SURFACE(3)), set, swapWord(swap, SWAP_LAYERS_CLEARED));
-	}
 	scfbBeginDraw();
 	fDamageX0 = fDamageY0 = ~0u;
 	fDamageX1 = fDamageY1 = 0;
 	fUnderCount = 0;
-	dbgScan = mach_absolute_time();
-	dbgOver = fOverFrame ? 1 : 0;
 	/* (gl1275) the copy below touches only this thread's state (fBase, fOver*, fDamage*); not holding fLock
 	 * across it keeps vsync() and every other framebuffer request from waiting out the copy (20 ms in apps). */
 	IOLockUnlock(fLock);
@@ -3833,19 +3752,6 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			if (fStatSurfaces[i] == 0 || fStatSurfaces[i] == sid) {
 				fStatSurfaces[i] = sid;
 				break;
-			}
-		}
-		if (layer == 0 && sid != 0 && fDbgSidCount < 8) {
-			/* (gl1290, temporary diagnostics) which surfaces the bottom layer is given in this fb show window */
-			bool seen = false;
-
-			for (unsigned di = 0; di < fDbgSidCount; di++) {
-				if (fDbgSids[di] == sid) {
-					seen = true;
-				}
-			}
-			if (!seen) {
-				fDbgSids[fDbgSidCount++] = sid;
 			}
 		}
 		if (sid == 0) {
@@ -3864,14 +3770,6 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		memcpy(src, swap + SWAP_SOURCE(layer), sizeof(src));
 		memcpy(dst, swap + SWAP_DEST(layer), sizeof(dst));
 		s = surfaces[layer];
-		if (report) {
-			IOLog("MiniIOMobileFramebuffer: swap %u layer %u: surface %u%s (%ux%u '%c%c%c%c') "
-			    "from %d,%d %dx%d to %d,%d %dx%d, layers set 0x%x\n", swapWord(swap, SWAP_ID), layer, sid,
-			    s ? "" : " MISSING", s ? s->info.width : 0, s ? s->info.height : 0,
-			    s ? (int) (s->info.pixelFormat >> 24 & 0xff) : '?', s ? (int) (s->info.pixelFormat >> 16 & 0xff) : '?',
-			    s ? (int) (s->info.pixelFormat >> 8 & 0xff) : '?', s ? (int) (s->info.pixelFormat & 0xff) : '?',
-			    src[0], src[1], src[2], src[3], dst[0], dst[1], dst[2], dst[3], set);
-		}
 		if (s == NULL) {
 			continue;
 		}
@@ -3898,7 +3796,6 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			}
 		}
 	}
-	dbgCopy = mach_absolute_time();
 	/*
 	 * (gl1273, gl1281) The layer surfaces have been read by now -- copied into the scan-out buffer, or
 	 * (fb_zc/fb_planes, in place) handed to the display controller as they are -- and the FPS overlay
@@ -3906,7 +3803,6 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	 * them while the beat is waited out instead of holding submissions off until the end of show();
 	 * a recording that reads the layer surfaces (fRecBase) keeps the old hold.
 	 */
-	dbgDraw = mach_absolute_time();
 	if (fRecBase == NULL) {
 		displayRead.release();
 	}
@@ -3932,10 +3828,8 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	 */
 	if (beatWait) {
 		clock_delay_until(beatNext);
-		fStatBeatWait += mach_absolute_time() - dbgDraw;
 		shown = began = mach_absolute_time();
 	}
-	dbgBeat = mach_absolute_time();
 	IOLockLock(fLock);
 	if (!osdOnSurface) {
 		fpsOsdTick();
@@ -3991,170 +3885,8 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		hakios_tl("tl: v %u ready %llu shown %llu done %llu\n", swapWord(swap, SWAP_ID), micros(ready), micros(shown),
 		    micros(drawn));
 	}
-	if (layers != fLayersShown) {
-		IOLog("MiniIOMobileFramebuffer: swap #%u: surfaces in layers 0x%x now (0x%x before): %u %u %u %u\n", fSwapsShown, layers,
-		    fLayersShown, swapWord(swap, SWAP_SURFACE(0)), swapWord(swap, SWAP_SURFACE(1)), swapWord(swap, SWAP_SURFACE(2)),
-		    swapWord(swap, SWAP_SURFACE(3)));
-		fLayersShown = layers;
-	}
 
-	/* every five seconds in which something was drawn: how many frames, and what each cost here */
-	fStatFrames++;
-	fStatDrawing += mach_absolute_time() - began;
-	if (fStatSince == 0) {
-		fStatSince = began;
-	}
-	absolutetime_to_nanoseconds(mach_absolute_time() - fStatSince, &nanos);
-	if (nanos >= 5 * NSEC_PER_SEC) {
-		uint64_t drawing, waiting, beat;
-		unsigned different;
-
-		absolutetime_to_nanoseconds(fStatDrawing, &drawing);
-		absolutetime_to_nanoseconds(fStatWaiting, &waiting);
-		absolutetime_to_nanoseconds(fStatBeatWait, &beat);
-		char late[48] = "";
-
-		/* (the line as it was on the Galaxy S9, with no beam: what reads these logs does not change) */
-		if (fBeamIntf != 0) {
-			snprintf(late, sizeof(late), "; %u of %u too late for the next scan", fStatScansMissed, fStatScans);
-		}
-		IOLog("MiniIOMobileFramebuffer: %u frames in %llu ms (%llu a second), %llu us each in the driver, after %llu us "
-		    "waiting for the GPU and, %u of them, %llu us for the next refresh; %u swaps waited for the frame before, "
-		    "%u gave up; %u swaps came a refresh late themselves; %u frames drawn again filtered%s\n", fStatFrames, nanos / NSEC_PER_MSEC,
-		    fStatFrames * NSEC_PER_SEC / nanos, drawing / fStatFrames / NSEC_PER_USEC,
-		    waiting / fStatFrames / NSEC_PER_USEC, fStatOnBeat, fStatOnBeat ? beat / fStatOnBeat / NSEC_PER_USEC : 0,
-		    fStatHeld, fStatLost, fStatSwapsLate, fStatSettled, late);
-		fStatScans = fStatScansMissed = 0;
-		if (fStatOver != 0) {
-			uint64_t took;
-
-			absolutetime_to_nanoseconds(fStatOverTime, &took);
-			IOLog("MiniIOMobileFramebuffer: %u of them two layers, the upper one by tiles (%u drawn whole): %llu of its tiles read "
-			    "and %llu not a frame, %llu us for it\n", fStatOver, fStatOverWhole, fStatOverRead / fStatOver,
-			    fStatOverSkipped / fStatOver, took / fStatOver / NSEC_PER_USEC);
-			fStatOver = fStatOverWhole = 0;
-			fStatOverRead = fStatOverSkipped = fStatOverTime = 0;
-		}
-		if (fStatPlanes != 0) {
-			uint64_t took;
-
-			absolutetime_to_nanoseconds(fStatPlaneTime, &took);
-			IOLog("MiniIOMobileFramebuffer: %u of them two layers on two windows (fb_planes), the lower one copied for %u, "
-			    "%llu us each\n", fStatPlanes, fStatPlaneCopies, fStatPlaneCopies ? took / fStatPlaneCopies / NSEC_PER_USEC : 0);
-			fStatPlanes = fStatPlaneCopies = 0;
-			fStatPlaneTime = 0;
-		}
-		if (fBeamIntf != 0) {
-			char shares[8 * 24] = "";
-			size_t at = 0;
-
-			for (unsigned share = 0; share < fThreads && share < 8; share++) {
-				uint64_t took;
-
-				absolutetime_to_nanoseconds(fStatShareTime[share], &took);
-				at += (size_t) snprintf(shares + at, sizeof(shares) - at, " %llu/%u/%u", fStatShares[share] != 0 ? took / fStatShares[share] / NSEC_PER_USEC : 0,
-				    fStatShareTorn[share], fStatShareClose[share]);
-				fStatShareTime[share] = 0;
-				fStatShares[share] = fStatShareTorn[share] = fStatShareClose[share] = 0;
-			}
-			IOLog("MiniIOMobileFramebuffer: shares of the rows, us each/torn/close:%s; %u not drawn again, their surface taken for the next frame\n", shares, fStatSettleReused);
-			fStatSettleReused = 0;
-		}
-		fStatSwapsLate = 0;
-		for (different = 0; different < 8 && fStatSurfaces[different] != 0; different++) {
-		}
-		if (different == 8 && fStatFrames > 8) {
-			uint32_t made, freed, again;
-			uint64_t making, freeing;
-
-			/* (CoreAnimation has made itself a new surface for every frame: see "the frames' surfaces" above) */
-			MiniIOSurfaceCost(&made, &making, &freed, &freeing, &again);
-			IOLog("MiniIOMobileFramebuffer: the frames came in surfaces %u, %u, %u, %u, %u and on, none twice; in that time "
-			    "%u surfaces of all kinds were made, in %llu us each (%u of them of memory kept from one before), and %u "
-			    "freed, in %llu us each\n", fStatSurfaces[0], fStatSurfaces[1], fStatSurfaces[2], fStatSurfaces[3],
-			    fStatSurfaces[4], made, making, again, freed, freeing);
-		}
-		bzero(fStatSurfaces, sizeof(fStatSurfaces));
-		fStatHeld = fStatLost = fStatOnBeat = fStatSettled = 0;
-		fStatWaiting = fStatBeatWait = 0;
-		reportFrameTimes();
-		if (fDiff) {
-			IOLog("MiniIOMobileFramebuffer: %llu pixels of the panel changed a frame, all within %u,%u to %u,%u\n",
-			    fDiffPixels / fStatFrames, fDiffLeft, fDiffTop, fDiffRight, fDiffBottom);
-			fDiffPixels = 0;
-			fDiffLeft = fDiffTop = ~0u;
-			fDiffRight = fDiffBottom = 0;
-		}
-		fStatFrames = 0;
-		fStatDrawing = 0;
-		fStatSince = 0;
-	}
 	IOLockUnlock(fLock);
-	/* (gl1274, temporary diagnostics) what a frame of show() costs, and where: serial, after the lock */
-	{
-		static uint64_t at, gpuNs, gpuMax, scanNs, scanMax, copyNs, copyMax, drawNs, drawMax, holdNs, holdMax;
-		static uint64_t beatNs, beatMax, postNs, postMax, totalNs, totalMax;
-		static uint32_t n, over, l1, l2;
-		uint64_t now = mach_absolute_time(), ns, span;
-
-		absolutetime_to_nanoseconds(dbgGpu - dbgEntry, &ns);
-		gpuNs += ns; if (ns > gpuMax) gpuMax = ns;
-		absolutetime_to_nanoseconds(dbgScan - dbgGpu, &ns);
-		scanNs += ns; if (ns > scanMax) scanMax = ns;
-		absolutetime_to_nanoseconds(dbgCopy - dbgScan, &ns);
-		copyNs += ns; if (ns > copyMax) copyMax = ns;
-		absolutetime_to_nanoseconds(dbgDraw - dbgGpu, &ns);
-		drawNs += ns; if (ns > drawMax) drawMax = ns;
-		absolutetime_to_nanoseconds(dbgDraw - dbgEntry, &ns);
-		holdNs += ns; if (ns > holdMax) holdMax = ns;
-		absolutetime_to_nanoseconds(dbgBeat - dbgDraw, &ns);
-		beatNs += ns; if (ns > beatMax) beatMax = ns;
-		absolutetime_to_nanoseconds(now - dbgBeat, &ns);
-		postNs += ns; if (ns > postMax) postMax = ns;
-		absolutetime_to_nanoseconds(now - dbgEntry, &ns);
-		totalNs += ns; if (ns > totalMax) totalMax = ns;
-		over += dbgOver;
-		if (layers != 0 && (layers & (layers - 1)) == 0) {
-			l1++;
-		} else if (layers != 0) {
-			l2++;
-		}
-		n++;
-		if (at == 0) {
-			at = now;
-		}
-		absolutetime_to_nanoseconds(now - at, &span);
-		if (span >= 2ull * NSEC_PER_SEC) {
-			char sids[48] = "-";
-			size_t sat = 0;
-
-			if (fDbgSidCount != 0) {
-				sids[0] = '\0';
-				for (unsigned si = 0; si < fDbgSidCount && si < 4; si++) {
-					sat += (size_t) snprintf(sids + sat, sizeof(sids) - sat, "%s%u",
-					    si != 0 ? "," : "", fDbgSids[si]);
-				}
-			}
-			scanSay("fb show: n=%u; waitGPU=%llu/%llu; scan=%llu/%llu; copy=%llu/%llu; hold=%llu/%llu; beat=%llu/%llu; "
-			    "post=%llu/%llu; total=%llu/%llu us; over=%u l1=%u l2=%u; sids=%s; wg=%u/%u/%llu/%#x\n", n,
-			    (unsigned long long)(gpuNs / n / 1000), (unsigned long long)(gpuMax / 1000),
-			    (unsigned long long)(scanNs / n / 1000), (unsigned long long)(scanMax / 1000),
-			    (unsigned long long)(copyNs / n / 1000), (unsigned long long)(copyMax / 1000),
-			    (unsigned long long)(holdNs / n / 1000), (unsigned long long)(holdMax / 1000),
-			    (unsigned long long)(beatNs / n / 1000), (unsigned long long)(beatMax / 1000),
-			    (unsigned long long)(postNs / n / 1000), (unsigned long long)(postMax / 1000),
-			    (unsigned long long)(totalNs / n / 1000), (unsigned long long)(totalMax / 1000),
-			    over, l1, l2, sids, fDbgWaitTimeouts, fDbgWaitSid,
-			    (unsigned long long) fDbgWaitSeq, fDbgWaitSeed);
-			at = now; n = over = l1 = l2 = 0;
-			gpuNs = gpuMax = scanNs = scanMax = copyNs = copyMax = drawNs = drawMax = holdNs = holdMax =
-			    beatNs = beatMax = postNs = postMax = totalNs = totalMax = 0;
-			fDbgSidCount = 0;
-			fDbgWaitTimeouts = fDbgWaitSid = 0;
-			fDbgWaitSeq = 0;
-			fDbgWaitSeed = 0;
-		}
-	}
 }
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
