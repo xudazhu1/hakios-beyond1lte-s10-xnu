@@ -591,7 +591,8 @@ static TUNABLE(uint32_t, gFpsLog, "fps_log", 0);
  * ordinary memory, or the very surface on the panel drawn into again -- is copied as before. fps_log says how many went
  * which way ("zc: N in place, N copied, N into the one shown").
  */
-static TUNABLE(uint32_t, gZeroCopy, "fb_zc", 1);
+/* (gl1282) off by default for an A/B test of the system UI's frame rate (on since gl1277): fb_zc=1 asks for it */
+static TUNABLE(uint32_t, gZeroCopy, "fb_zc", 0);
 /*
  * Boot-arg fb_planes (with fb_dpp=1 and fb_zc=1; 1 by default, 0 turns it off): a frame of two layers -- a layer
  * CoreAnimation detached from its picture (a CAMetalLayer's drawable: Maps' map, MAME4iOS's game, PPSSPP's screen) under
