@@ -576,10 +576,10 @@ static TUNABLE(uint32_t, gTouchLat, "touch_lat", 0);
  * presented, frames drawn, flips taken, swaps lost and held, the drawing (scaling or copy) time and the wait for the
  * flip before, and the display controller's own refresh count (the S9's DECON: hakios_scanout_refreshes(); 0 elsewhere).
  */
-#define FPS_LOG_WINDOW_MS 250
+#define FPS_LOG_WINDOW_MS 1000	/* (gl1297 diagnostic) was 250: a one-second fps line */
 static TUNABLE(uint32_t, gFlip, "fb_flip", 0);
 static TUNABLE(uint32_t, gDPP, "fb_dpp", 1);
-static TUNABLE(uint32_t, gFpsLog, "fps_log", 0);
+static TUNABLE(uint32_t, gFpsLog, "fps_log", 1);	/* (gl1297 diagnostic) default on */
 /*
  * Boot-arg fb_zc=1 (with fb_dpp=1): nothing copied. The window server's display surfaces -- the display's size, one plane
  * of 'BGRA', made by backboardd -- are made of the DPU driver's scan-out pool (MiniIOSurface.cpp, MiniIOSurfaceScanout():
@@ -3056,6 +3056,8 @@ IOMobileFramebuffer::fpsLine(void)
 	int gpu;
 	const char * mode;
 	char line[400];
+	char gapLine[256];
+	uint32_t gapHist[FRAME_TIMES + 1], gapPauses, gapLongest;
 
 	IOLockLock(fSwapLock);
 	presents = fFpsPresents;
@@ -3102,6 +3104,11 @@ IOMobileFramebuffer::fpsLine(void)
 	fFpsDraw = fFpsDrawMax = fFpsWait = fFpsWaitMax = 0;
 	mode = fScanMode == 2 ? "dpp: VGF0 scales" : fScanMode == 1 ? "flip" : fScanMode < 0 ? "flip/dpp not yet taken" :
 	    "boot framebuffer";
+	memcpy(gapHist, fFrameTimes, sizeof(gapHist));
+	gapPauses = fFramePauses;
+	gapLongest = fFrameLongest;
+	bzero(fFrameTimes, sizeof(fFrameTimes));
+	fFramePauses = fFrameLongest = 0;
 	IOLockUnlock(fLock);
 	refreshed = refreshes - fFpsRefreshes;
 	fFpsRefreshes = refreshes;
@@ -3144,6 +3151,38 @@ IOMobileFramebuffer::fpsLine(void)
 		    waitsSlept ? micros(waitSlept) / waitsSlept : 0, waitsTimedOut, gSwapWait ? " (fb_swapwait)" : "");
 		loader_log_line(line);
 		IOLog("%s", line);
+		/* (gl1297 diagnostic) frame-gap distribution of the last window, from show() */
+		{
+			static const uint32_t limits[] = { 10, 18, 26, 35, FRAME_TIMES + 1 };
+			uint32_t within[sizeof(limits) / sizeof(limits[0])] = { 0 }, total = 0, sum = 0, half = 0, most = 0;
+
+			for (uint32_t ms = 0; ms <= FRAME_TIMES; ms++) {
+				for (uint32_t i = 0; i < sizeof(limits) / sizeof(limits[0]); i++) {
+					if (ms < limits[i]) {
+						within[i] += gapHist[ms];
+						break;
+					}
+				}
+				total += gapHist[ms];
+			}
+			for (uint32_t ms = 0; ms <= FRAME_TIMES && total != 0; ms++) {
+				sum += gapHist[ms];
+				if (half == 0 && 2 * sum >= total) {
+					half = ms + 1;
+				}
+				if (most == 0 && 100 * sum >= 95 * total) {
+					most = ms + 1;
+				}
+			}
+			if (total != 0) {
+				snprintf(gapLine, sizeof(gapLine),
+				    "fpsgap(" HAKIOS_GL_VERSION "): %u frames: <10=%u <18=%u <26=%u <35=%u >35=%u; p50=%u ms p95=%u ms max=%u ms; pauses=%u\n",
+				    total, within[0], within[1], within[2], within[3], within[4], half, most, gapLongest,
+				    gapPauses);
+				loader_log_line(gapLine);
+				IOLog("%s", gapLine);
+			}
+		}
 	} else if (fFpsIdle++ == 0) {
 		snprintf(line, sizeof(line), "fps(" HAKIOS_GL_VERSION "): idle (%u refreshes in the last %u ms; %s)\n", refreshed,
 		    (unsigned) FPS_LOG_WINDOW_MS, mode);
