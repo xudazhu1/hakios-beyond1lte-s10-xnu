@@ -2897,11 +2897,13 @@ sched_clutch_init(void)
 	sched_clutch_tunables_init();
 }
 
-/* (gl1356) True when CPU 7 is in exclusive mode (reserved for bound foreground main thread). */
+/* (gl1361) True when CPU 7 is in exclusive mode for an active foreground App main thread. */
+extern bool hakios_fg_cpu7_active(void);
 static inline bool
 hakios_clutch_cpu7_exclusive(processor_t processor)
 {
 	return sched_slow_secondaries &&
+	       hakios_fg_cpu7_active() &&
 	       processor->cpu_id == 7 &&
 	       (processor->processor_set->recommended_bitmask & (1ULL << 7)) != 0 &&
 	       (processor->processor_set->recommended_bitmask & 0x7fULL) != 0;

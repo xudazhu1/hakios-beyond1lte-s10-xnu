@@ -1309,11 +1309,15 @@ task_policy_update_coalition_focal_tasks(task_t            task,
 
 	/* task moving into/out-of the foreground */
 	if (prev_role != TASK_FOREGROUND_APPLICATION && next_role == TASK_FOREGROUND_APPLICATION) {
+		extern void hakios_fg_cpu7_set_task(task_t task, bool entering_fg);
+		hakios_fg_cpu7_set_task(task, true);
 		if (task_coalition_adjust_focal_count(task, 1, &new_count) && (new_count == 1)) {
 			sfi_transition = TRUE;
 			pend_token->tpt_update_tg_ui_flag = TRUE;
 		}
 	} else if (prev_role == TASK_FOREGROUND_APPLICATION && next_role != TASK_FOREGROUND_APPLICATION) {
+		extern void hakios_fg_cpu7_set_task(task_t task, bool entering_fg);
+		hakios_fg_cpu7_set_task(task, false);
 		if (task_coalition_adjust_focal_count(task, -1, &new_count) && (new_count == 0)) {
 			sfi_transition = TRUE;
 			pend_token->tpt_update_tg_ui_flag = TRUE;

@@ -350,358 +350,97 @@ uint64_t    perfcontrol_failsafe_starvation_threshold;
 extern char *proc_name_address(struct proc *p);
 #endif /* __arm64__ */
 
-/* (gl1343/gl1347 diagnostic) track bili-universal main thread on-CPU (big/mid/lit), off-CPU & PC samples */
-#define HAKIOS_BILI_HINTS 21
-#define HAKIOS_BILI_PC_SLOTS 8
-static struct {
-	uint64_t on_time;
-	uint64_t off_time;
-	uint64_t off_cont;
-	uint64_t off_ev;
-	uint32_t off_state;
-	uint8_t  off_hint;
-	uint8_t  on_cpu;
-	uint8_t  on_max_cpu;
-	uint8_t  active;
-	uint32_t off_next_tag;
-	char     off_next_nm[16];
-	uint32_t slow_off_next_tag;
-	char     slow_off_next_nm[16];
-	uint32_t slow_on_prev_tag;
-	char     slow_on_prev_nm[16];
-	uint32_t cpu_mask;
-	uint32_t on_slow_n;
-	uint32_t off_slow_n;
-	uint32_t slow_hint;
-	uint32_t slow_state;
-	uint64_t on_us_sum;
-	uint64_t on_big_us;
-	uint64_t on_mid_us;
-	uint64_t on_lit_us;
-	uint64_t on_max_us;
-	uint64_t wait_us_sum;
-	uint64_t preempt_us_sum;
-	uint64_t runq_max_us;
-	uint64_t slow_max_us;
-	uint64_t slow_wait_us;
-	uint64_t slow_runq_us;
-	uint64_t slow_cont;
-	uint64_t slow_ev;
-	uint64_t hint_us[HAKIOS_BILI_HINTS];
-	uint32_t samp_user;
-	uint32_t samp_kern;
-	uint64_t kpc[HAKIOS_BILI_PC_SLOTS];
-	uint32_t kcnt[HAKIOS_BILI_PC_SLOTS];
-	uint64_t klr[HAKIOS_BILI_PC_SLOTS];
-	uint32_t klrcnt[HAKIOS_BILI_PC_SLOTS];
-	uint64_t upc[HAKIOS_BILI_PC_SLOTS];
-	uint32_t ucnt[HAKIOS_BILI_PC_SLOTS];
-} g_hakios_bili_diag;
+/* (gl1361) Generic foreground App main-thread exclusive CPU 7 scheduler state.
+ * Pointers are only ever compared for equality (never dereferenced after store). */
+static task_t   g_hakios_fg_cpu7_task = TASK_NULL;
+static thread_t g_hakios_fg_cpu7_thread = THREAD_NULL;
 
-bool hakios_is_bili_main_thread(thread_t th);
+static inline bool
+hakios_fg_cpu7_task_excluded(task_t task)
+{
+	if (task == TASK_NULL || task == kernel_task) {
+		return true;
+	}
+	void *bsd = get_bsdtask_info(task);
+	if (bsd == NULL) {
+		return true;
+	}
+#if __arm64__
+	const char *nm = proc_name_address(bsd);
+	if (nm == NULL || nm[0] == '\0') {
+		return true;
+	}
+	/* Keep backboardd (RT compositor on CPU 6), launchd, and WindowServer off exclusive CPU 7. */
+	if (strcmp(nm, "backboardd") == 0 ||
+	    strcmp(nm, "launchd") == 0 ||
+	    strcmp(nm, "launchd.darwin") == 0 ||
+	    strcmp(nm, "WindowServer") == 0) {
+		return true;
+	}
+	return false;
+#else
+	return true;
+#endif
+}
+
+void hakios_fg_cpu7_set_task(task_t task, bool entering_fg);
+void
+hakios_fg_cpu7_set_task(task_t task, bool entering_fg)
+{
+	if (task == TASK_NULL) {
+		return;
+	}
+	if (entering_fg) {
+		if (hakios_fg_cpu7_task_excluded(task)) {
+			return;
+		}
+		thread_t main_th = (task->thread_count > 0)
+		    ? (thread_t)(void *)queue_first(&task->threads)
+		    : THREAD_NULL;
+		os_atomic_store(&g_hakios_fg_cpu7_task, task, relaxed);
+		os_atomic_store(&g_hakios_fg_cpu7_thread, main_th, relaxed);
+	} else {
+		if (os_atomic_load(&g_hakios_fg_cpu7_task, relaxed) == task) {
+			os_atomic_store(&g_hakios_fg_cpu7_thread, THREAD_NULL, relaxed);
+			os_atomic_store(&g_hakios_fg_cpu7_task, TASK_NULL, relaxed);
+		}
+	}
+}
+
+bool hakios_fg_cpu7_active(void);
 bool
-hakios_is_bili_main_thread(thread_t th)
+hakios_fg_cpu7_active(void)
+{
+	return os_atomic_load(&g_hakios_fg_cpu7_thread, relaxed) != THREAD_NULL;
+}
+
+static inline bool
+hakios_is_fg_cpu7_thread(thread_t th)
 {
 	if (th == THREAD_NULL || (th->state & TH_IDLE) != 0) {
 		return false;
 	}
-	task_t t = get_threadtask(th);
-	if (t == TASK_NULL || t == kernel_task) {
+	thread_t target = os_atomic_load(&g_hakios_fg_cpu7_thread, relaxed);
+	if (target != THREAD_NULL) {
+		if (th == target) {
+			if ((th->state & (TH_TERMINATE | TH_TERMINATE2)) != 0) {
+				os_atomic_store(&g_hakios_fg_cpu7_thread, THREAD_NULL, relaxed);
+				os_atomic_store(&g_hakios_fg_cpu7_task, TASK_NULL, relaxed);
+				return false;
+			}
+			return true;
+		}
 		return false;
 	}
-	void *bsd = get_bsdtask_info(t);
-	if (bsd == NULL) {
-		return false;
+	task_t target_task = os_atomic_load(&g_hakios_fg_cpu7_task, relaxed);
+	if (target_task != TASK_NULL && get_threadtask(th) == target_task &&
+	    target_task->thread_count > 0 &&
+	    th == (thread_t)(void *)queue_first(&target_task->threads) &&
+	    (th->state & (TH_TERMINATE | TH_TERMINATE2)) == 0) {
+		os_atomic_store(&g_hakios_fg_cpu7_thread, th, relaxed);
+		return true;
 	}
-#if __arm64__
-	const char *nm = proc_name_address(bsd);
-	if (nm == NULL || nm[0] != 'b' || nm[1] != 'i' || nm[2] != 'l' || nm[3] != 'i' || nm[4] != '-') {
-		return false;
-	}
-	return th == (thread_t)(void *)queue_first(&t->threads);
-#else
 	return false;
-#endif
-}
-
-static inline void
-hakios_capture_thread_who(thread_t th, char dst[16], uint32_t *tag_out)
-{
-	uint32_t pri = (uint32_t)(th->sched_pri & 0xff);
-	uint32_t flg = 0;
-	const char *src = "?";
-	if ((th->state & TH_IDLE) != 0) {
-		flg |= 1u;
-		src = "idle";
-	} else {
-		task_t t = get_threadtask(th);
-		if (t == kernel_task) {
-			flg |= 4u;
-			src = "kernel";
-		} else if (t != TASK_NULL) {
-			void *bsd = get_bsdtask_info(t);
-			if (bsd != NULL) {
-#if __arm64__
-				const char *nm = proc_name_address(bsd);
-				if (nm != NULL && nm[0] != '\0') {
-					src = nm;
-				}
-#endif
-			}
-		}
-	}
-	if (th->bound_processor != PROCESSOR_NULL) {
-		flg |= 2u;
-	}
-	int i = 0;
-	for (; i < 15 && src[i] != '\0'; i++) {
-		dst[i] = src[i];
-	}
-	dst[i] = '\0';
-	*tag_out = (pri << 8) | flg;
-}
-
-static inline void
-hakios_bili_diag_switch(thread_t self, thread_t next, uint64_t ctime)
-{
-	if (self == next) {
-		return;
-	}
-	if (hakios_is_bili_main_thread(self)) {
-		uint64_t prev_on = g_hakios_bili_diag.on_time;
-		uint8_t cur_cpu = g_hakios_bili_diag.on_cpu;
-		if (prev_on != 0 && ctime > prev_on) {
-			uint64_t ns = 0;
-			absolutetime_to_nanoseconds(ctime - prev_on, &ns);
-			uint64_t us = ns / 1000;
-			g_hakios_bili_diag.on_us_sum += us;
-			if (cur_cpu >= 6) {
-				g_hakios_bili_diag.on_big_us += us;
-			} else if (cur_cpu >= 4) {
-				g_hakios_bili_diag.on_mid_us += us;
-			} else {
-				g_hakios_bili_diag.on_lit_us += us;
-			}
-			if (us > g_hakios_bili_diag.on_max_us) {
-				g_hakios_bili_diag.on_max_us = us;
-				g_hakios_bili_diag.on_max_cpu = cur_cpu;
-			}
-			if (us >= 15000) {
-				g_hakios_bili_diag.on_slow_n++;
-			}
-		}
-		g_hakios_bili_diag.off_time = ctime;
-		g_hakios_bili_diag.off_state = (uint32_t)self->state;
-		g_hakios_bili_diag.off_hint = (uint8_t)self->block_hint;
-		g_hakios_bili_diag.off_cont = (uint64_t)VM_KERNEL_UNSLIDE(self->continuation);
-		g_hakios_bili_diag.off_ev = (uint64_t)VM_KERNEL_UNSLIDE(self->wait_event);
-		hakios_capture_thread_who(next, g_hakios_bili_diag.off_next_nm, &g_hakios_bili_diag.off_next_tag);
-		g_hakios_bili_diag.active = 1;
-	}
-	if (hakios_is_bili_main_thread(next)) {
-		uint64_t prev_off = g_hakios_bili_diag.off_time;
-		uint32_t ncpu = (uint32_t)current_processor()->cpu_id;
-		g_hakios_bili_diag.on_time = ctime;
-		g_hakios_bili_diag.on_cpu = (uint8_t)ncpu;
-		g_hakios_bili_diag.cpu_mask |= (1u << ncpu);
-		if (prev_off != 0 && ctime > prev_off) {
-			uint64_t ns = 0, runq_ns = 0;
-			absolutetime_to_nanoseconds(ctime - prev_off, &ns);
-			uint64_t off_us = ns / 1000;
-			uint64_t runq_us = 0;
-			if (next->last_made_runnable_time >= prev_off && ctime >= next->last_made_runnable_time) {
-				absolutetime_to_nanoseconds(ctime - next->last_made_runnable_time, &runq_ns);
-				runq_us = runq_ns / 1000;
-			}
-			uint64_t wait_us = off_us > runq_us ? off_us - runq_us : 0;
-			if (g_hakios_bili_diag.off_state & TH_WAIT) {
-				g_hakios_bili_diag.wait_us_sum += off_us;
-			} else {
-				g_hakios_bili_diag.preempt_us_sum += off_us;
-			}
-			if (runq_us > g_hakios_bili_diag.runq_max_us) {
-				g_hakios_bili_diag.runq_max_us = runq_us;
-			}
-			uint8_t h = g_hakios_bili_diag.off_hint < HAKIOS_BILI_HINTS ? g_hakios_bili_diag.off_hint : 0;
-			g_hakios_bili_diag.hint_us[h] += off_us;
-			if (off_us >= 15000) {
-				g_hakios_bili_diag.off_slow_n++;
-				if (off_us > g_hakios_bili_diag.slow_max_us) {
-					g_hakios_bili_diag.slow_max_us = off_us;
-					g_hakios_bili_diag.slow_wait_us = wait_us;
-					g_hakios_bili_diag.slow_runq_us = runq_us;
-					g_hakios_bili_diag.slow_hint = h;
-					g_hakios_bili_diag.slow_state = g_hakios_bili_diag.off_state;
-					g_hakios_bili_diag.slow_cont = g_hakios_bili_diag.off_cont;
-					g_hakios_bili_diag.slow_ev = g_hakios_bili_diag.off_ev;
-					g_hakios_bili_diag.slow_off_next_tag = g_hakios_bili_diag.off_next_tag;
-					for (int k = 0; k < 16; k++) {
-						g_hakios_bili_diag.slow_off_next_nm[k] = g_hakios_bili_diag.off_next_nm[k];
-					}
-					hakios_capture_thread_who(self, g_hakios_bili_diag.slow_on_prev_nm, &g_hakios_bili_diag.slow_on_prev_tag);
-				}
-			}
-		}
-		g_hakios_bili_diag.active = 1;
-	}
-}
-
-void hakios_bili_tick_sample(unsigned int user_mode, uintptr_t pc, uintptr_t lr);
-void
-hakios_bili_tick_sample(unsigned int user_mode, uintptr_t pc, uintptr_t lr)
-{
-	thread_t self = current_thread();
-	if (!hakios_is_bili_main_thread(self)) {
-		return;
-	}
-	uint64_t *pcs;
-	uint32_t *cnts;
-	uint64_t key;
-	if (user_mode) {
-		g_hakios_bili_diag.samp_user++;
-		pcs = g_hakios_bili_diag.upc;
-		cnts = g_hakios_bili_diag.ucnt;
-		key = (uint64_t)pc & ~0xfffULL; /* 4KB page bucket for user space */
-	} else {
-		g_hakios_bili_diag.samp_kern++;
-		pcs = g_hakios_bili_diag.kpc;
-		cnts = g_hakios_bili_diag.kcnt;
-		key = (uint64_t)VM_KERNEL_UNSLIDE(pc);
-		/* Also record caller LR for kernel samples */
-		if (lr != 0) {
-			uint64_t lkey = (uint64_t)VM_KERNEL_UNSLIDE(lr);
-			int lempty = -1;
-			for (int i = 0; i < HAKIOS_BILI_PC_SLOTS; i++) {
-				if (g_hakios_bili_diag.klrcnt[i] != 0 && g_hakios_bili_diag.klr[i] == lkey) {
-					g_hakios_bili_diag.klrcnt[i]++;
-					lempty = -2;
-					break;
-				}
-				if (g_hakios_bili_diag.klrcnt[i] == 0 && lempty < 0) {
-					lempty = i;
-				}
-			}
-			if (lempty >= 0) {
-				g_hakios_bili_diag.klr[lempty] = lkey;
-				g_hakios_bili_diag.klrcnt[lempty] = 1;
-			}
-		}
-	}
-	int empty = -1;
-	for (int i = 0; i < HAKIOS_BILI_PC_SLOTS; i++) {
-		if (cnts[i] != 0 && pcs[i] == key) {
-			cnts[i]++;
-			return;
-		}
-		if (cnts[i] == 0 && empty < 0) {
-			empty = i;
-		}
-	}
-	if (empty >= 0) {
-		pcs[empty] = key;
-		cnts[empty] = 1;
-	}
-}
-
-int hakios_bili_sched_take(uint64_t *u64, uint32_t *u32, uint64_t *hint_us);
-int
-hakios_bili_sched_take(uint64_t *u64, uint32_t *u32, uint64_t *hint_us)
-{
-	if (!g_hakios_bili_diag.active) {
-		return 0;
-	}
-	u64[0] = g_hakios_bili_diag.on_us_sum;
-	u64[1] = g_hakios_bili_diag.on_max_us;
-	u64[2] = g_hakios_bili_diag.wait_us_sum;
-	u64[3] = g_hakios_bili_diag.preempt_us_sum;
-	u64[4] = g_hakios_bili_diag.runq_max_us;
-	u64[5] = g_hakios_bili_diag.slow_max_us;
-	u64[6] = g_hakios_bili_diag.slow_wait_us;
-	u64[7] = g_hakios_bili_diag.slow_runq_us;
-	u64[8] = g_hakios_bili_diag.slow_cont;
-	u64[9] = g_hakios_bili_diag.slow_ev;
-	u64[10] = g_hakios_bili_diag.on_big_us;
-	u64[11] = g_hakios_bili_diag.on_mid_us;
-	u64[12] = g_hakios_bili_diag.on_lit_us;
-	/* pick top 2 kernel PCs, top 2 kernel LRs, and top 2 user PCs */
-	uint64_t k0 = 0, k1 = 0, l0 = 0, l1 = 0, u0 = 0, u1 = 0;
-	uint32_t kc0 = 0, kc1 = 0, lc0 = 0, lc1 = 0, uc0 = 0, uc1 = 0;
-	for (int i = 0; i < HAKIOS_BILI_PC_SLOTS; i++) {
-		if (g_hakios_bili_diag.kcnt[i] > kc0) {
-			kc1 = kc0; k1 = k0;
-			kc0 = g_hakios_bili_diag.kcnt[i]; k0 = g_hakios_bili_diag.kpc[i];
-		} else if (g_hakios_bili_diag.kcnt[i] > kc1) {
-			kc1 = g_hakios_bili_diag.kcnt[i]; k1 = g_hakios_bili_diag.kpc[i];
-		}
-		if (g_hakios_bili_diag.klrcnt[i] > lc0) {
-			lc1 = lc0; l1 = l0;
-			lc0 = g_hakios_bili_diag.klrcnt[i]; l0 = g_hakios_bili_diag.klr[i];
-		} else if (g_hakios_bili_diag.klrcnt[i] > lc1) {
-			lc1 = g_hakios_bili_diag.klrcnt[i]; l1 = g_hakios_bili_diag.klr[i];
-		}
-		if (g_hakios_bili_diag.ucnt[i] > uc0) {
-			uc1 = uc0; u1 = u0;
-			uc0 = g_hakios_bili_diag.ucnt[i]; u0 = g_hakios_bili_diag.upc[i];
-		} else if (g_hakios_bili_diag.ucnt[i] > uc1) {
-			uc1 = g_hakios_bili_diag.ucnt[i]; u1 = g_hakios_bili_diag.upc[i];
-		}
-		g_hakios_bili_diag.kcnt[i] = 0; g_hakios_bili_diag.kpc[i] = 0;
-		g_hakios_bili_diag.klrcnt[i] = 0; g_hakios_bili_diag.klr[i] = 0;
-		g_hakios_bili_diag.ucnt[i] = 0; g_hakios_bili_diag.upc[i] = 0;
-	}
-	u64[13] = k0; u64[14] = k1; u64[15] = u0; u64[16] = u1; u64[17] = l0; u64[18] = l1;
-	u32[0] = g_hakios_bili_diag.cpu_mask;
-	u32[1] = g_hakios_bili_diag.on_slow_n;
-	u32[2] = g_hakios_bili_diag.off_slow_n;
-	u32[3] = g_hakios_bili_diag.slow_hint;
-	u32[4] = g_hakios_bili_diag.slow_state;
-	u32[5] = g_hakios_bili_diag.on_max_cpu;
-	u32[6] = g_hakios_bili_diag.samp_user;
-	u32[7] = g_hakios_bili_diag.samp_kern;
-	u32[8] = kc0; u32[9] = kc1; u32[10] = uc0; u32[11] = uc1; u32[12] = lc0; u32[13] = lc1;
-	for (int i = 0; i < HAKIOS_BILI_HINTS; i++) {
-		hint_us[i] = g_hakios_bili_diag.hint_us[i];
-		g_hakios_bili_diag.hint_us[i] = 0;
-	}
-	g_hakios_bili_diag.active = 0;
-	g_hakios_bili_diag.cpu_mask = 0;
-	g_hakios_bili_diag.on_slow_n = 0;
-	g_hakios_bili_diag.off_slow_n = 0;
-	g_hakios_bili_diag.slow_hint = 0;
-	g_hakios_bili_diag.slow_state = 0;
-	g_hakios_bili_diag.on_max_cpu = 0;
-	g_hakios_bili_diag.on_us_sum = 0;
-	g_hakios_bili_diag.on_big_us = 0;
-	g_hakios_bili_diag.on_mid_us = 0;
-	g_hakios_bili_diag.on_lit_us = 0;
-	g_hakios_bili_diag.on_max_us = 0;
-	g_hakios_bili_diag.wait_us_sum = 0;
-	g_hakios_bili_diag.preempt_us_sum = 0;
-	g_hakios_bili_diag.runq_max_us = 0;
-	g_hakios_bili_diag.slow_max_us = 0;
-	g_hakios_bili_diag.slow_wait_us = 0;
-	g_hakios_bili_diag.slow_runq_us = 0;
-	g_hakios_bili_diag.slow_cont = 0;
-	g_hakios_bili_diag.slow_ev = 0;
-	g_hakios_bili_diag.samp_user = 0;
-	g_hakios_bili_diag.samp_kern = 0;
-	return 1;
-}
-
-void hakios_bili_slow_who(char off_nm[16], uint32_t *off_tag, char on_nm[16], uint32_t *on_tag);
-void
-hakios_bili_slow_who(char off_nm[16], uint32_t *off_tag, char on_nm[16], uint32_t *on_tag)
-{
-	for (int k = 0; k < 16; k++) {
-		off_nm[k] = g_hakios_bili_diag.slow_off_next_nm[k];
-		on_nm[k] = g_hakios_bili_diag.slow_on_prev_nm[k];
-		g_hakios_bili_diag.slow_off_next_nm[k] = '\0';
-		g_hakios_bili_diag.slow_on_prev_nm[k] = '\0';
-	}
-	*off_tag = g_hakios_bili_diag.slow_off_next_tag;
-	*on_tag = g_hakios_bili_diag.slow_on_prev_tag;
-	g_hakios_bili_diag.slow_off_next_tag = 0;
-	g_hakios_bili_diag.slow_on_prev_tag = 0;
 }
 
 /* (gl1345/gl1351) Return current or last CPU core (0..7) for a task's main thread first, else active thread, or -1. */
@@ -2433,11 +2172,12 @@ sched_vm_group_maintenance(void)
 int sched_allow_rt_smt = 1;
 bool sched_slow_secondaries = false;
 
-/* (gl1354) True when CPU 7 is in exclusive mode (reserved for bound foreground main thread, no RT). */
+/* (gl1361) True when CPU 7 is in exclusive mode for an active foreground App main thread. */
 static inline bool
 hakios_cpu7_exclusive_p(processor_set_t pset, processor_t processor)
 {
 	return sched_slow_secondaries &&
+	       hakios_fg_cpu7_active() &&
 	       processor->cpu_id == 7 &&
 	       (pset->recommended_bitmask & (1ULL << 7)) != 0 &&
 	       (pset->recommended_bitmask & 0x7fULL) != 0;
@@ -3272,11 +3012,10 @@ send_followup_ipi_before_idle:
 		}
 
 		/*
-		 * (gl1351) CPU 7 is exclusively reserved for bili-universal main thread:
-		 * - If CPU 0..6 deferred bili-universal main thread on pset_runq, wake idle CPU 7.
-		 * - If CPU 7 deferred a non-bili thread on pset_runq, wake highest-numbered idle CPU 0..6.
+		 * (gl1361) When CPU 7 is exclusively reserved for the foreground App main thread,
+		 * wake an idle CPU 0..6 if CPU 7 deferred a non-bound thread.
 		 */
-		if (sched_slow_secondaries && !SCHED(processor_queue_empty)(processor)) {
+		if (sched_slow_secondaries && hakios_fg_cpu7_active() && !SCHED(processor_queue_empty)(processor)) {
 			uint64_t target_idle = (processor->cpu_id == 7)
 			    ? (pset->cpu_state_map[PROCESSOR_IDLE] & 0x7fULL & pset->recommended_bitmask)
 			    : (pset->cpu_state_map[PROCESSOR_IDLE] & (1ULL << 7) & pset->recommended_bitmask);
@@ -3440,7 +3179,6 @@ thread_invoke(
 	assert(self->runq == PROCESSOR_NULL);
 	assert((self->state & (TH_RUN | TH_TERMINATE2)) == TH_RUN);
 
-	hakios_bili_diag_switch(self, thread, ctime);
 
 	thread_lock(thread);
 
@@ -5558,12 +5296,12 @@ choose_processor(
 					processor = PROCESSOR_NULL;
 					break;
 				}
-				/* (gl1351) CPU 7 exclusive for bili-universal main thread; drop mismatched idle hints. */
-				if (sched_slow_secondaries &&
+				/* (gl1361) CPU 7 exclusive for foreground App main thread; drop mismatched idle hints. */
+				if (sched_slow_secondaries && hakios_fg_cpu7_active() &&
 				    (pset->recommended_bitmask & (1ULL << 7)) != 0 &&
 				    (pset->recommended_bitmask & 0x7fULL) != 0) {
-					bool is_bili = hakios_is_bili_main_thread(thread);
-					if ((is_bili && processor->cpu_id != 7) || (!is_bili && processor->cpu_id == 7)) {
+					bool is_fg = hakios_is_fg_cpu7_thread(thread);
+					if ((is_fg && processor->cpu_id != 7) || (!is_fg && processor->cpu_id == 7)) {
 						processor = PROCESSOR_NULL;
 						break;
 					}
@@ -5720,9 +5458,9 @@ no_available_cpus:
 	assert(thread->sched_pri < BASEPRI_RTQUEUES);
 
 	/*
-	 * (gl1351) Reserve CPU 7 exclusively for bili-universal main thread when CPU 7 & CPU 0..6 are online.
+	 * (gl1361) Reserve CPU 7 exclusively for active foreground App main thread when CPU 7 & CPU 0..6 are online.
 	 */
-	if (sched_slow_secondaries && hakios_is_bili_main_thread(thread) &&
+	if (sched_slow_secondaries && hakios_is_fg_cpu7_thread(thread) &&
 	    (pset->recommended_bitmask & (1ULL << 7)) != 0) {
 		return processor_array[7];
 	}
@@ -5750,8 +5488,8 @@ no_available_cpus:
 		uint64_t idle_primary_map = (pset->cpu_state_map[PROCESSOR_IDLE] &
 		    pset->primary_map &
 		    pset->recommended_bitmask);
-		if (sched_slow_secondaries && (pset->recommended_bitmask & 0x7fULL) != 0) {
-			idle_primary_map &= ~(1ULL << 7); /* (gl1351) keep CPU 7 clear for bili-universal main */
+		if (sched_slow_secondaries && hakios_fg_cpu7_active() && (pset->recommended_bitmask & 0x7fULL) != 0) {
+			idle_primary_map &= ~(1ULL << 7); /* (gl1361) keep CPU 7 clear for foreground App main */
 		}
 
 		/* there shouldn't be a pending AST if the processor is idle */
@@ -5772,8 +5510,8 @@ no_available_cpus:
 		uint64_t active_map = ((pset->cpu_state_map[PROCESSOR_RUNNING] | pset->cpu_state_map[PROCESSOR_DISPATCHING]) &
 		    pset->recommended_bitmask &
 		    ~pset->pending_AST_URGENT_cpu_mask);
-		if (sched_slow_secondaries && (pset->recommended_bitmask & 0x7fULL) != 0) {
-			active_map &= ~(1ULL << 7); /* (gl1351) keep CPU 7 clear for bili-universal main */
+		if (sched_slow_secondaries && hakios_fg_cpu7_active() && (pset->recommended_bitmask & 0x7fULL) != 0) {
+			active_map &= ~(1ULL << 7); /* (gl1361) keep CPU 7 clear for foreground App main */
 		}
 
 		if (SCHED(priority_is_urgent)(thread->sched_pri) == FALSE) {
@@ -6140,12 +5878,15 @@ thread_setrun(
 	assert((thread->state & (TH_RUN | TH_WAIT | TH_UNINT | TH_TERMINATE | TH_TERMINATE2)) == TH_RUN);
 	assert(thread->runq == PROCESSOR_NULL);
 
-	/* (gl1352) Hard-bind bili-universal main thread to exclusive CPU 7 (bound_runq) so 100% stays on M4. */
-	if (sched_slow_secondaries && thread->bound_processor == PROCESSOR_NULL &&
-	    hakios_is_bili_main_thread(thread) &&
-	    processor_count > 7 && processor_array[7] != PROCESSOR_NULL &&
-	    processor_array[7]->is_recommended) {
-		thread->bound_processor = processor_array[7];
+	/* (gl1361) Dynamically bind active foreground App main thread to CPU 7, and unbind former foreground threads. */
+	if (sched_slow_secondaries && processor_count > 7 && processor_array[7] != PROCESSOR_NULL) {
+		if (hakios_is_fg_cpu7_thread(thread)) {
+			if (thread->bound_processor == PROCESSOR_NULL && processor_array[7]->is_recommended) {
+				thread->bound_processor = processor_array[7];
+			}
+		} else if (thread->bound_processor == processor_array[7] && get_threadtask(thread) != kernel_task) {
+			thread->bound_processor = PROCESSOR_NULL;
+		}
 	}
 
 #if CONFIG_PREADOPT_TG
@@ -6641,8 +6382,8 @@ thread_prepare_for_handoff(thread_t thread, thread_handoff_option_t option)
 		 */
 		if ((thread->bound_processor == PROCESSOR_NULL || thread->bound_processor == processor)
 		    && (!thread_no_smt(thread))
-		    && (!sched_slow_secondaries ||
-		        (hakios_is_bili_main_thread(thread) ? (processor->cpu_id == 7) : (processor->cpu_id != 7)))
+		    && (!sched_slow_secondaries || !hakios_fg_cpu7_active() ||
+		        (hakios_is_fg_cpu7_thread(thread) ? (processor->cpu_id == 7) : (processor->cpu_id != 7)))
 #if __AMP__
 		    && ((thread->th_bound_cluster_id == THREAD_BOUND_CLUSTER_NONE) ||
 		    processor->processor_set->pset_id == thread->th_bound_cluster_id)
@@ -6654,9 +6395,9 @@ thread_prepare_for_handoff(thread_t thread, thread_handoff_option_t option)
 		}
 		thread_unlock(thread);
 	} else {
-		/* (gl1351) Enforce CPU 7 exclusivity on direct-handoff. */
-		if (!sched_slow_secondaries ||
-		    (hakios_is_bili_main_thread(thread) ? (current_processor()->cpu_id == 7) : (current_processor()->cpu_id != 7))) {
+		/* (gl1361) Enforce CPU 7 exclusivity on direct-handoff when active. */
+		if (!sched_slow_secondaries || !hakios_fg_cpu7_active() ||
+		    (hakios_is_fg_cpu7_thread(thread) ? (current_processor()->cpu_id == 7) : (current_processor()->cpu_id != 7))) {
 			pulled_thread = thread_run_queue_remove_for_handoff(thread);
 		}
 	}
@@ -8832,8 +8573,8 @@ try_again:
 	}
 
 	cpumap_t primary_map = cpu_map & pset->primary_map;
-	if (sched_slow_secondaries && (pset->recommended_bitmask & 0x7fULL) != 0) {
-		primary_map &= ~(1ULL << 7); /* (gl1351) keep RT threads off CPU 7 */
+	if (sched_slow_secondaries && hakios_fg_cpu7_active() && (pset->recommended_bitmask & 0x7fULL) != 0) {
+		primary_map &= ~(1ULL << 7); /* (gl1361) keep RT threads off CPU 7 */
 	}
 	if (avoid_cpu0) {
 		primary_map = bit_ror64(primary_map, 1);
@@ -8915,8 +8656,8 @@ out:
 	 * to ensure the thread is enqueued here.
 	 */
 	cpumap_t non_realtime_map = pset_available_cpumap(pset) & pset->primary_map & ~pset->realtime_map;
-	if (sched_slow_secondaries && (pset->recommended_bitmask & 0x7fULL) != 0) {
-		non_realtime_map &= ~(1ULL << 7); /* (gl1351) keep RT threads off CPU 7 */
+	if (sched_slow_secondaries && hakios_fg_cpu7_active() && (pset->recommended_bitmask & 0x7fULL) != 0) {
+		non_realtime_map &= ~(1ULL << 7); /* (gl1361) keep RT threads off CPU 7 */
 	}
 	if (bit_count(non_realtime_map) > rt_runq_count(pset)) {
 		cpu_map = non_realtime_map;
@@ -9105,8 +8846,8 @@ sched_ok_to_run_realtime_thread(processor_set_t pset, processor_t processor, boo
 		ok_to_run_realtime_thread = (sched_allow_rt_smt && all_available_primaries_are_running_realtime_threads(pset, as_backup));
 	}
 #else
-	if (sched_slow_secondaries && processor->cpu_id == 7 && (pset->recommended_bitmask & 0x7fULL) != 0) {
-		return false; /* (gl1351) keep RT threads off CPU 7 */
+	if (sched_slow_secondaries && hakios_fg_cpu7_active() && processor->cpu_id == 7 && (pset->recommended_bitmask & 0x7fULL) != 0) {
+		return false; /* (gl1361) keep RT threads off CPU 7 */
 	}
 	if (sched_slow_secondaries && processor->processor_primary != processor) {
 		/* (gl1332) Keep RT threads (e.g. backboardd fb_rt) on primary big/mid cores unless all primaries are busy with RT. */

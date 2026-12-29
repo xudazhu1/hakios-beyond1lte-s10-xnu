@@ -365,13 +365,6 @@ rtclock_intr(__unused unsigned int is_user_context)
 		    user_mode ? pc : VM_KERNEL_UNSLIDE(pc), user_mode);
 	}
 
-	/* (gl1347/gl1348 diagnostic) sample bili-universal main thread user/kernel PC & LR */
-	{
-		extern void hakios_bili_tick_sample(unsigned int user_mode, uintptr_t pc, uintptr_t lr);
-		uintptr_t lr = regs ? get_saved_state_lr(regs) : 0;
-		hakios_bili_tick_sample(user_mode, pc, lr);
-	}
-
 	/* call the generic etimer */
 	timer_intr(user_mode, pc);
 }
