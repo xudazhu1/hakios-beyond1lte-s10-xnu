@@ -3038,6 +3038,26 @@ send_followup_ipi_before_idle:
 			goto idle;
 		}
 
+		/*
+		 * (gl1344) Under sched_slow_secondaries, if this secondary (little) core
+		 * deferred a foreground thread on the shared runq because a primary (big/mid)
+		 * core is idle, wake the highest-numbered idle primary (M4 first) to run it.
+		 */
+		if (sched_slow_secondaries && processor->processor_primary != processor &&
+		    !SCHED(processor_queue_empty)(processor)) {
+			uint64_t idle_prim = (pset->cpu_state_map[PROCESSOR_IDLE] &
+			    pset->primary_map & pset->recommended_bitmask);
+			if (idle_prim != 0) {
+				processor_t big_p = processor_array[bit_first(idle_prim)];
+				sched_ipi_type_t wake_ipi = sched_ipi_action(big_p, NULL, SCHED_IPI_EVENT_PREEMPT);
+				if (wake_ipi != SCHED_IPI_NONE) {
+					pset_unlock(pset);
+					sched_ipi_perform(big_p, wake_ipi);
+					pset_lock(pset);
+				}
+			}
+		}
+
 		if (SCHED(steal_thread_enabled)(pset) && (processor->processor_primary == processor)) {
 			/*
 			 * No runnable threads, attempt to steal
@@ -5301,6 +5321,14 @@ choose_processor(
 					processor = PROCESSOR_NULL;
 					break;
 				}
+				/* (gl1344) Do not fast-track foreground threads back onto an idle little core when primaries exist. */
+				if (sched_slow_secondaries &&
+				    thread->th_sched_bucket != TH_BUCKET_SHARE_UT && thread->th_sched_bucket != TH_BUCKET_SHARE_BG &&
+				    processor->processor_primary != processor &&
+				    (pset->primary_map & pset->recommended_bitmask) != 0) {
+					processor = PROCESSOR_NULL;
+					break;
+				}
 				if ((thread->sched_pri < BASEPRI_RTQUEUES) || processor_is_fast_track_candidate_for_realtime_thread(pset, processor)) {
 					return processor;
 				}
@@ -6352,6 +6380,8 @@ thread_prepare_for_handoff(thread_t thread, thread_handoff_option_t option)
 		 */
 		if ((thread->bound_processor == PROCESSOR_NULL || thread->bound_processor == processor)
 		    && (!thread_no_smt(thread))
+		    && (!sched_slow_secondaries || processor->processor_primary == processor ||
+		        thread->th_sched_bucket == TH_BUCKET_SHARE_UT || thread->th_sched_bucket == TH_BUCKET_SHARE_BG)
 #if __AMP__
 		    && ((thread->th_bound_cluster_id == THREAD_BOUND_CLUSTER_NONE) ||
 		    processor->processor_set->pset_id == thread->th_bound_cluster_id)
@@ -6363,7 +6393,10 @@ thread_prepare_for_handoff(thread_t thread, thread_handoff_option_t option)
 		}
 		thread_unlock(thread);
 	} else {
-		pulled_thread = thread_run_queue_remove_for_handoff(thread);
+		/* (gl1344) Under sched_slow_secondaries, do not direct-handoff onto a slow secondary core. */
+		if (!sched_slow_secondaries || current_processor()->processor_primary == current_processor()) {
+			pulled_thread = thread_run_queue_remove_for_handoff(thread);
+		}
 	}
 
 	return pulled_thread;
