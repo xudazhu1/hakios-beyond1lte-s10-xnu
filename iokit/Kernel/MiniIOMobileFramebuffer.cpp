@@ -576,7 +576,7 @@ static TUNABLE(uint32_t, gTouchLat, "touch_lat", 0);
  * presented, frames drawn, flips taken, swaps lost and held, the drawing (scaling or copy) time and the wait for the
  * flip before, and the display controller's own refresh count (the S9's DECON: hakios_scanout_refreshes(); 0 elsewhere).
  */
-#define FPS_LOG_WINDOW_MS 1000	/* (gl1297 diagnostic) was 250: a one-second fps line */
+#define FPS_LOG_WINDOW_MS 250	/* (gl1298 diagnostic) four fps lines a second, as before gl1297 */
 static TUNABLE(uint32_t, gFlip, "fb_flip", 0);
 static TUNABLE(uint32_t, gDPP, "fb_dpp", 1);
 static TUNABLE(uint32_t, gFpsLog, "fps_log", 1);	/* (gl1297 diagnostic) default on */
