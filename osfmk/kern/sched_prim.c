@@ -386,6 +386,8 @@ static struct {
 	uint32_t samp_kern;
 	uint64_t kpc[HAKIOS_BILI_PC_SLOTS];
 	uint32_t kcnt[HAKIOS_BILI_PC_SLOTS];
+	uint64_t klr[HAKIOS_BILI_PC_SLOTS];
+	uint32_t klrcnt[HAKIOS_BILI_PC_SLOTS];
 	uint64_t upc[HAKIOS_BILI_PC_SLOTS];
 	uint32_t ucnt[HAKIOS_BILI_PC_SLOTS];
 } g_hakios_bili_diag;
@@ -494,9 +496,9 @@ hakios_bili_diag_switch(thread_t self, thread_t next, uint64_t ctime)
 	}
 }
 
-void hakios_bili_tick_sample(unsigned int user_mode, uintptr_t pc);
+void hakios_bili_tick_sample(unsigned int user_mode, uintptr_t pc, uintptr_t lr);
 void
-hakios_bili_tick_sample(unsigned int user_mode, uintptr_t pc)
+hakios_bili_tick_sample(unsigned int user_mode, uintptr_t pc, uintptr_t lr)
 {
 	thread_t self = current_thread();
 	if (!hakios_is_bili_main_thread(self)) {
@@ -515,6 +517,25 @@ hakios_bili_tick_sample(unsigned int user_mode, uintptr_t pc)
 		pcs = g_hakios_bili_diag.kpc;
 		cnts = g_hakios_bili_diag.kcnt;
 		key = (uint64_t)VM_KERNEL_UNSLIDE(pc);
+		/* Also record caller LR for kernel samples */
+		if (lr != 0) {
+			uint64_t lkey = (uint64_t)VM_KERNEL_UNSLIDE(lr);
+			int lempty = -1;
+			for (int i = 0; i < HAKIOS_BILI_PC_SLOTS; i++) {
+				if (g_hakios_bili_diag.klrcnt[i] != 0 && g_hakios_bili_diag.klr[i] == lkey) {
+					g_hakios_bili_diag.klrcnt[i]++;
+					lempty = -2;
+					break;
+				}
+				if (g_hakios_bili_diag.klrcnt[i] == 0 && lempty < 0) {
+					lempty = i;
+				}
+			}
+			if (lempty >= 0) {
+				g_hakios_bili_diag.klr[lempty] = lkey;
+				g_hakios_bili_diag.klrcnt[lempty] = 1;
+			}
+		}
 	}
 	int empty = -1;
 	for (int i = 0; i < HAKIOS_BILI_PC_SLOTS; i++) {
@@ -552,15 +573,21 @@ hakios_bili_sched_take(uint64_t *u64, uint32_t *u32, uint64_t *hint_us)
 	u64[10] = g_hakios_bili_diag.on_big_us;
 	u64[11] = g_hakios_bili_diag.on_mid_us;
 	u64[12] = g_hakios_bili_diag.on_lit_us;
-	/* pick top 2 kernel PCs and top 2 user PCs */
-	uint64_t k0 = 0, k1 = 0, u0 = 0, u1 = 0;
-	uint32_t kc0 = 0, kc1 = 0, uc0 = 0, uc1 = 0;
+	/* pick top 2 kernel PCs, top 2 kernel LRs, and top 2 user PCs */
+	uint64_t k0 = 0, k1 = 0, l0 = 0, l1 = 0, u0 = 0, u1 = 0;
+	uint32_t kc0 = 0, kc1 = 0, lc0 = 0, lc1 = 0, uc0 = 0, uc1 = 0;
 	for (int i = 0; i < HAKIOS_BILI_PC_SLOTS; i++) {
 		if (g_hakios_bili_diag.kcnt[i] > kc0) {
 			kc1 = kc0; k1 = k0;
 			kc0 = g_hakios_bili_diag.kcnt[i]; k0 = g_hakios_bili_diag.kpc[i];
 		} else if (g_hakios_bili_diag.kcnt[i] > kc1) {
 			kc1 = g_hakios_bili_diag.kcnt[i]; k1 = g_hakios_bili_diag.kpc[i];
+		}
+		if (g_hakios_bili_diag.klrcnt[i] > lc0) {
+			lc1 = lc0; l1 = l0;
+			lc0 = g_hakios_bili_diag.klrcnt[i]; l0 = g_hakios_bili_diag.klr[i];
+		} else if (g_hakios_bili_diag.klrcnt[i] > lc1) {
+			lc1 = g_hakios_bili_diag.klrcnt[i]; l1 = g_hakios_bili_diag.klr[i];
 		}
 		if (g_hakios_bili_diag.ucnt[i] > uc0) {
 			uc1 = uc0; u1 = u0;
@@ -569,9 +596,10 @@ hakios_bili_sched_take(uint64_t *u64, uint32_t *u32, uint64_t *hint_us)
 			uc1 = g_hakios_bili_diag.ucnt[i]; u1 = g_hakios_bili_diag.upc[i];
 		}
 		g_hakios_bili_diag.kcnt[i] = 0; g_hakios_bili_diag.kpc[i] = 0;
+		g_hakios_bili_diag.klrcnt[i] = 0; g_hakios_bili_diag.klr[i] = 0;
 		g_hakios_bili_diag.ucnt[i] = 0; g_hakios_bili_diag.upc[i] = 0;
 	}
-	u64[13] = k0; u64[14] = k1; u64[15] = u0; u64[16] = u1;
+	u64[13] = k0; u64[14] = k1; u64[15] = u0; u64[16] = u1; u64[17] = l0; u64[18] = l1;
 	u32[0] = g_hakios_bili_diag.cpu_mask;
 	u32[1] = g_hakios_bili_diag.on_slow_n;
 	u32[2] = g_hakios_bili_diag.off_slow_n;
@@ -580,7 +608,7 @@ hakios_bili_sched_take(uint64_t *u64, uint32_t *u32, uint64_t *hint_us)
 	u32[5] = g_hakios_bili_diag.on_max_cpu;
 	u32[6] = g_hakios_bili_diag.samp_user;
 	u32[7] = g_hakios_bili_diag.samp_kern;
-	u32[8] = kc0; u32[9] = kc1; u32[10] = uc0; u32[11] = uc1;
+	u32[8] = kc0; u32[9] = kc1; u32[10] = uc0; u32[11] = uc1; u32[12] = lc0; u32[13] = lc1;
 	for (int i = 0; i < HAKIOS_BILI_HINTS; i++) {
 		hint_us[i] = g_hakios_bili_diag.hint_us[i];
 		g_hakios_bili_diag.hint_us[i] = 0;
@@ -3161,26 +3189,6 @@ send_followup_ipi_before_idle:
 			goto idle;
 		}
 
-		/*
-		 * (gl1344) Under sched_slow_secondaries, if this secondary (little) core
-		 * deferred a foreground thread on the shared runq because a primary (big/mid)
-		 * core is idle, wake the highest-numbered idle primary (M4 first) to run it.
-		 */
-		if (sched_slow_secondaries && processor->processor_primary != processor &&
-		    !SCHED(processor_queue_empty)(processor)) {
-			uint64_t idle_prim = (pset->cpu_state_map[PROCESSOR_IDLE] &
-			    pset->primary_map & pset->recommended_bitmask);
-			if (idle_prim != 0) {
-				processor_t big_p = processor_array[bit_first(idle_prim)];
-				sched_ipi_type_t wake_ipi = sched_ipi_action(big_p, NULL, SCHED_IPI_EVENT_PREEMPT);
-				if (wake_ipi != SCHED_IPI_NONE) {
-					pset_unlock(pset);
-					sched_ipi_perform(big_p, wake_ipi);
-					pset_lock(pset);
-				}
-			}
-		}
-
 		if (SCHED(steal_thread_enabled)(pset) && (processor->processor_primary == processor)) {
 			/*
 			 * No runnable threads, attempt to steal
@@ -5444,14 +5452,6 @@ choose_processor(
 					processor = PROCESSOR_NULL;
 					break;
 				}
-				/* (gl1344) Do not fast-track foreground threads back onto an idle little core when primaries exist. */
-				if (sched_slow_secondaries &&
-				    thread->th_sched_bucket != TH_BUCKET_SHARE_UT && thread->th_sched_bucket != TH_BUCKET_SHARE_BG &&
-				    processor->processor_primary != processor &&
-				    (pset->primary_map & pset->recommended_bitmask) != 0) {
-					processor = PROCESSOR_NULL;
-					break;
-				}
 				if ((thread->sched_pri < BASEPRI_RTQUEUES) || processor_is_fast_track_candidate_for_realtime_thread(pset, processor)) {
 					return processor;
 				}
@@ -6503,8 +6503,6 @@ thread_prepare_for_handoff(thread_t thread, thread_handoff_option_t option)
 		 */
 		if ((thread->bound_processor == PROCESSOR_NULL || thread->bound_processor == processor)
 		    && (!thread_no_smt(thread))
-		    && (!sched_slow_secondaries || processor->processor_primary == processor ||
-		        thread->th_sched_bucket == TH_BUCKET_SHARE_UT || thread->th_sched_bucket == TH_BUCKET_SHARE_BG)
 #if __AMP__
 		    && ((thread->th_bound_cluster_id == THREAD_BOUND_CLUSTER_NONE) ||
 		    processor->processor_set->pset_id == thread->th_bound_cluster_id)
@@ -6516,10 +6514,7 @@ thread_prepare_for_handoff(thread_t thread, thread_handoff_option_t option)
 		}
 		thread_unlock(thread);
 	} else {
-		/* (gl1344) Under sched_slow_secondaries, do not direct-handoff onto a slow secondary core. */
-		if (!sched_slow_secondaries || current_processor()->processor_primary == current_processor()) {
-			pulled_thread = thread_run_queue_remove_for_handoff(thread);
-		}
+		pulled_thread = thread_run_queue_remove_for_handoff(thread);
 	}
 
 	return pulled_thread;

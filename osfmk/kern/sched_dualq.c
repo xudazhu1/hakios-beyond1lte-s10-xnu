@@ -245,24 +245,6 @@ sched_dualq_choose_thread(
 		return run_queue_dequeue(chosen_runq, SCHED_HEADQ);
 	}
 
-	/*
-	 * (gl1346) Under sched_slow_secondaries, do not let a slow secondary (little) core
-	 * steal a foreground thread (non-UT/BG) from the shared pset_runq while any primary
-	 * (big/mid) core is idle or already dispatching.
-	 */
-	if (sched_slow_secondaries && processor->processor_primary != processor) {
-		thread_t peek_th = run_queue_peek(chosen_runq);
-		if (peek_th != THREAD_NULL &&
-		    peek_th->th_sched_bucket != TH_BUCKET_SHARE_UT &&
-		    peek_th->th_sched_bucket != TH_BUCKET_SHARE_BG) {
-			processor_set_t pset = processor->processor_set;
-			if (((pset->cpu_state_map[PROCESSOR_IDLE] | pset->cpu_state_map[PROCESSOR_DISPATCHING]) &
-			    pset->primary_map & pset->recommended_bitmask) != 0) {
-				return THREAD_NULL;
-			}
-		}
-	}
-
 	if (processor->is_SMT) {
 		thread_t potential_thread = run_queue_peek(chosen_runq);
 		if (potential_thread == THREAD_NULL) {

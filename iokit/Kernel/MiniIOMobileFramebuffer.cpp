@@ -3454,10 +3454,10 @@ IOMobileFramebuffer::fpsLine(void)
 				IOLog("%s", gapLine);
 			}
 		}
-		/* (gl1343/gl1347 diagnostic) bili-universal main thread cluster split, block breakdown & PC samples */
+		/* (gl1343/gl1347/gl1348 diagnostic) bili-universal main thread cluster split, block breakdown & PC/LR samples */
 		{
-			uint64_t bu64[17], hints[21], uu64[12];
-			uint32_t bu32[12];
+			uint64_t bu64[19], hints[21], uu64[12];
+			uint32_t bu32[14];
 			char dline[384];
 			if (hakios_bili_sched_take(bu64, bu32, hints)) {
 				snprintf(dline, sizeof(dline),
@@ -3474,9 +3474,10 @@ IOMobileFramebuffer::fpsLine(void)
 				IOLog("%s", dline);
 				if (bu32[6] + bu32[7] > 0) {
 					snprintf(dline, sizeof(dline),
-					    "bili_prof(" HAKIOS_GL_VERSION "): samp=%u(u=%u k=%u) ktop=%#llx(%u),%#llx(%u) utop=%#llx(%u),%#llx(%u)\n",
+					    "bili_prof(" HAKIOS_GL_VERSION "): samp=%u(u=%u k=%u) ktop=%#llx(%u),%#llx(%u) klr=%#llx(%u),%#llx(%u) utop=%#llx(%u),%#llx(%u)\n",
 					    bu32[6] + bu32[7], bu32[6], bu32[7],
 					    bu64[13], bu32[8], bu64[14], bu32[9],
+					    bu64[17], bu32[12], bu64[18], bu32[13],
 					    bu64[15], bu32[10], bu64[16], bu32[11]);
 					loader_log_line(dline);
 					IOLog("%s", dline);
