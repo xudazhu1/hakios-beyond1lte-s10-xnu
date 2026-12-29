@@ -350,6 +350,172 @@ uint64_t    perfcontrol_failsafe_starvation_threshold;
 extern char *proc_name_address(struct proc *p);
 #endif /* __arm64__ */
 
+/* (gl1343 diagnostic) track bili-universal main thread on-CPU / off-CPU / block_hint */
+#define HAKIOS_BILI_HINTS 21
+static struct {
+	uint64_t on_time;
+	uint64_t off_time;
+	uint64_t off_cont;
+	uint64_t off_ev;
+	uint32_t off_state;
+	uint8_t  off_hint;
+	uint8_t  active;
+	uint32_t cpu_mask;
+	uint32_t on_slow_n;
+	uint32_t off_slow_n;
+	uint32_t slow_hint;
+	uint32_t slow_state;
+	uint64_t on_us_sum;
+	uint64_t on_max_us;
+	uint64_t wait_us_sum;
+	uint64_t preempt_us_sum;
+	uint64_t runq_max_us;
+	uint64_t slow_max_us;
+	uint64_t slow_wait_us;
+	uint64_t slow_runq_us;
+	uint64_t slow_cont;
+	uint64_t slow_ev;
+	uint64_t hint_us[HAKIOS_BILI_HINTS];
+} g_hakios_bili_diag;
+
+static inline bool
+hakios_is_bili_main_thread(thread_t th)
+{
+	if (th == THREAD_NULL || (th->state & TH_IDLE) != 0) {
+		return false;
+	}
+	task_t t = get_threadtask(th);
+	if (t == TASK_NULL || t == kernel_task) {
+		return false;
+	}
+	void *bsd = get_bsdtask_info(t);
+	if (bsd == NULL) {
+		return false;
+	}
+#if __arm64__
+	const char *nm = proc_name_address(bsd);
+	if (nm == NULL || nm[0] != 'b' || nm[1] != 'i' || nm[2] != 'l' || nm[3] != 'i' || nm[4] != '-') {
+		return false;
+	}
+	return th == (thread_t)(void *)queue_first(&t->threads);
+#else
+	return false;
+#endif
+}
+
+static inline void
+hakios_bili_diag_switch(thread_t self, thread_t next, uint64_t ctime)
+{
+	if (self == next) {
+		return;
+	}
+	if (hakios_is_bili_main_thread(self)) {
+		uint64_t prev_on = g_hakios_bili_diag.on_time;
+		if (prev_on != 0 && ctime > prev_on) {
+			uint64_t ns = 0;
+			absolutetime_to_nanoseconds(ctime - prev_on, &ns);
+			uint64_t us = ns / 1000;
+			g_hakios_bili_diag.on_us_sum += us;
+			if (us > g_hakios_bili_diag.on_max_us) {
+				g_hakios_bili_diag.on_max_us = us;
+			}
+			if (us >= 15000) {
+				g_hakios_bili_diag.on_slow_n++;
+			}
+		}
+		g_hakios_bili_diag.off_time = ctime;
+		g_hakios_bili_diag.off_state = (uint32_t)self->state;
+		g_hakios_bili_diag.off_hint = (uint8_t)self->block_hint;
+		g_hakios_bili_diag.off_cont = (uint64_t)VM_KERNEL_UNSLIDE(self->continuation);
+		g_hakios_bili_diag.off_ev = (uint64_t)VM_KERNEL_UNSLIDE(self->wait_event);
+		g_hakios_bili_diag.active = 1;
+	}
+	if (hakios_is_bili_main_thread(next)) {
+		uint64_t prev_off = g_hakios_bili_diag.off_time;
+		g_hakios_bili_diag.on_time = ctime;
+		g_hakios_bili_diag.cpu_mask |= (1u << current_processor()->cpu_id);
+		if (prev_off != 0 && ctime > prev_off) {
+			uint64_t ns = 0, runq_ns = 0;
+			absolutetime_to_nanoseconds(ctime - prev_off, &ns);
+			uint64_t off_us = ns / 1000;
+			uint64_t runq_us = 0;
+			if (next->last_made_runnable_time >= prev_off && ctime >= next->last_made_runnable_time) {
+				absolutetime_to_nanoseconds(ctime - next->last_made_runnable_time, &runq_ns);
+				runq_us = runq_ns / 1000;
+			}
+			uint64_t wait_us = off_us > runq_us ? off_us - runq_us : 0;
+			if (g_hakios_bili_diag.off_state & TH_WAIT) {
+				g_hakios_bili_diag.wait_us_sum += off_us;
+			} else {
+				g_hakios_bili_diag.preempt_us_sum += off_us;
+			}
+			if (runq_us > g_hakios_bili_diag.runq_max_us) {
+				g_hakios_bili_diag.runq_max_us = runq_us;
+			}
+			uint8_t h = g_hakios_bili_diag.off_hint < HAKIOS_BILI_HINTS ? g_hakios_bili_diag.off_hint : 0;
+			g_hakios_bili_diag.hint_us[h] += off_us;
+			if (off_us >= 15000) {
+				g_hakios_bili_diag.off_slow_n++;
+				if (off_us > g_hakios_bili_diag.slow_max_us) {
+					g_hakios_bili_diag.slow_max_us = off_us;
+					g_hakios_bili_diag.slow_wait_us = wait_us;
+					g_hakios_bili_diag.slow_runq_us = runq_us;
+					g_hakios_bili_diag.slow_hint = h;
+					g_hakios_bili_diag.slow_state = g_hakios_bili_diag.off_state;
+					g_hakios_bili_diag.slow_cont = g_hakios_bili_diag.off_cont;
+					g_hakios_bili_diag.slow_ev = g_hakios_bili_diag.off_ev;
+				}
+			}
+		}
+		g_hakios_bili_diag.active = 1;
+	}
+}
+
+int hakios_bili_sched_take(uint64_t *u64, uint32_t *u32, uint64_t *hint_us);
+int
+hakios_bili_sched_take(uint64_t *u64, uint32_t *u32, uint64_t *hint_us)
+{
+	if (!g_hakios_bili_diag.active) {
+		return 0;
+	}
+	u64[0] = g_hakios_bili_diag.on_us_sum;
+	u64[1] = g_hakios_bili_diag.on_max_us;
+	u64[2] = g_hakios_bili_diag.wait_us_sum;
+	u64[3] = g_hakios_bili_diag.preempt_us_sum;
+	u64[4] = g_hakios_bili_diag.runq_max_us;
+	u64[5] = g_hakios_bili_diag.slow_max_us;
+	u64[6] = g_hakios_bili_diag.slow_wait_us;
+	u64[7] = g_hakios_bili_diag.slow_runq_us;
+	u64[8] = g_hakios_bili_diag.slow_cont;
+	u64[9] = g_hakios_bili_diag.slow_ev;
+	u32[0] = g_hakios_bili_diag.cpu_mask;
+	u32[1] = g_hakios_bili_diag.on_slow_n;
+	u32[2] = g_hakios_bili_diag.off_slow_n;
+	u32[3] = g_hakios_bili_diag.slow_hint;
+	u32[4] = g_hakios_bili_diag.slow_state;
+	for (int i = 0; i < HAKIOS_BILI_HINTS; i++) {
+		hint_us[i] = g_hakios_bili_diag.hint_us[i];
+		g_hakios_bili_diag.hint_us[i] = 0;
+	}
+	g_hakios_bili_diag.active = 0;
+	g_hakios_bili_diag.cpu_mask = 0;
+	g_hakios_bili_diag.on_slow_n = 0;
+	g_hakios_bili_diag.off_slow_n = 0;
+	g_hakios_bili_diag.slow_hint = 0;
+	g_hakios_bili_diag.slow_state = 0;
+	g_hakios_bili_diag.on_us_sum = 0;
+	g_hakios_bili_diag.on_max_us = 0;
+	g_hakios_bili_diag.wait_us_sum = 0;
+	g_hakios_bili_diag.preempt_us_sum = 0;
+	g_hakios_bili_diag.runq_max_us = 0;
+	g_hakios_bili_diag.slow_max_us = 0;
+	g_hakios_bili_diag.slow_wait_us = 0;
+	g_hakios_bili_diag.slow_runq_us = 0;
+	g_hakios_bili_diag.slow_cont = 0;
+	g_hakios_bili_diag.slow_ev = 0;
+	return 1;
+}
+
 uint64_t        sched_one_second_interval;
 boolean_t       allow_direct_handoff = TRUE;
 
@@ -3020,6 +3186,8 @@ thread_invoke(
 	assert(self == current_thread());
 	assert(self->runq == PROCESSOR_NULL);
 	assert((self->state & (TH_RUN | TH_TERMINATE2)) == TH_RUN);
+
+	hakios_bili_diag_switch(self, thread, ctime);
 
 	thread_lock(thread);
 

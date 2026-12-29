@@ -922,6 +922,8 @@ int hakios_scanout_planes(uint64_t upper, uint32_t upper_rowbytes, uint64_t lowe
     uint32_t y, uint32_t w, uint32_t h);
 int hakios_mali_second(uint64_t * busy_ns, uint32_t * jobs, uint64_t * queued_ns, uint32_t * mhz, uint32_t * switches,
     int32_t * g3d_mc);
+int hakios_bili_sched_take(uint64_t * u64, uint32_t * u32, uint64_t * hint_us);
+int hakios_ufs_win_take(uint64_t * u64);
 int hakios_scanout_latched(void);
 void hakios_scanout_detach(const char * why);
 uint32_t hakios_scanout_refreshes(void);
@@ -3438,6 +3440,34 @@ IOMobileFramebuffer::fpsLine(void)
 				    gapPauses);
 				loader_log_line(gapLine);
 				IOLog("%s", gapLine);
+			}
+		}
+		/* (gl1343 diagnostic) bili-universal main thread block/run breakdown & UFS window latency */
+		{
+			uint64_t bu64[10], hints[21], uu64[12];
+			uint32_t bu32[5];
+			char dline[384];
+			if (hakios_bili_sched_take(bu64, bu32, hints)) {
+				snprintf(dline, sizeof(dline),
+				    "bili_sched(" HAKIOS_GL_VERSION "): on=%llu.%llums(max %llu.%llu >15=%u) off(wait=%llu.%llu pre=%llu.%llu runq_max=%llu.%llu) cpus=%#x slow>15=%u max=%llu.%llums(w=%llu.%llu q=%llu.%llu h=%u st=%#x c=%#llx e=%#llx) h[0=%llu 2=%llu 3=%llu 6=%llu 10=%llu 11=%llu 14=%llu 20=%llu]\n",
+				    bu64[0] / 1000, (bu64[0] % 1000) / 100, bu64[1] / 1000, (bu64[1] % 1000) / 100, bu32[1],
+				    bu64[2] / 1000, (bu64[2] % 1000) / 100, bu64[3] / 1000, (bu64[3] % 1000) / 100,
+				    bu64[4] / 1000, (bu64[4] % 1000) / 100, bu32[0], bu32[2],
+				    bu64[5] / 1000, (bu64[5] % 1000) / 100, bu64[6] / 1000, (bu64[6] % 1000) / 100,
+				    bu64[7] / 1000, (bu64[7] % 1000) / 100, bu32[3], bu32[4], bu64[8], bu64[9],
+				    hints[0] / 1000, hints[2] / 1000, hints[3] / 1000, hints[6] / 1000,
+				    hints[10] / 1000, hints[11] / 1000, hints[14] / 1000, hints[20] / 1000);
+				loader_log_line(dline);
+				IOLog("%s", dline);
+			}
+			if (hakios_ufs_win_take(uu64)) {
+				snprintf(dline, sizeof(dline),
+				    "ufs_win(" HAKIOS_GL_VERSION "): rd=%llu(%lluKB avg=%lluus max=%lluus) wr=%llu(%lluKB avg=%lluus max=%lluus) >10ms=%llu(max=%lluus %lluKB %s)\n",
+				    uu64[0], uu64[1] / 1024, uu64[0] ? uu64[2] / uu64[0] : 0ULL, uu64[3],
+				    uu64[4], uu64[5] / 1024, uu64[4] ? uu64[6] / uu64[4] : 0ULL, uu64[7],
+				    uu64[8], uu64[9], uu64[10] / 1024, uu64[11] ? "wr" : "rd");
+				loader_log_line(dline);
+				IOLog("%s", dline);
 			}
 		}
 	} else if (fFpsIdle++ == 0) {
