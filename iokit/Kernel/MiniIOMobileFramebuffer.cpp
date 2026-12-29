@@ -3454,23 +3454,33 @@ IOMobileFramebuffer::fpsLine(void)
 				IOLog("%s", gapLine);
 			}
 		}
-		/* (gl1343 diagnostic) bili-universal main thread block/run breakdown & UFS window latency */
+		/* (gl1343/gl1347 diagnostic) bili-universal main thread cluster split, block breakdown & PC samples */
 		{
-			uint64_t bu64[10], hints[21], uu64[12];
-			uint32_t bu32[5];
+			uint64_t bu64[17], hints[21], uu64[12];
+			uint32_t bu32[12];
 			char dline[384];
 			if (hakios_bili_sched_take(bu64, bu32, hints)) {
 				snprintf(dline, sizeof(dline),
-				    "bili_sched(" HAKIOS_GL_VERSION "): on=%llu.%llums(max %llu.%llu >15=%u) off(wait=%llu.%llu pre=%llu.%llu runq_max=%llu.%llu) cpus=%#x slow>15=%u max=%llu.%llums(w=%llu.%llu q=%llu.%llu h=%u st=%#x c=%#llx e=%#llx) h[0=%llu 2=%llu 3=%llu 6=%llu 10=%llu 11=%llu 14=%llu 20=%llu]\n",
-				    bu64[0] / 1000, (bu64[0] % 1000) / 100, bu64[1] / 1000, (bu64[1] % 1000) / 100, bu32[1],
+				    "bili_sched(" HAKIOS_GL_VERSION "): on=%llu.%llums(big=%llu.%llu mid=%llu.%llu lit=%llu.%llu max=%llu.%llu@c%u >15=%u) off(w=%llu.%llu pre=%llu.%llu q=%llu.%llu) cpus=%#x slow>15=%u max=%llu.%llums(h=%u)\n",
+				    bu64[0] / 1000, (bu64[0] % 1000) / 100,
+				    bu64[10] / 1000, (bu64[10] % 1000) / 100,
+				    bu64[11] / 1000, (bu64[11] % 1000) / 100,
+				    bu64[12] / 1000, (bu64[12] % 1000) / 100,
+				    bu64[1] / 1000, (bu64[1] % 1000) / 100, bu32[5], bu32[1],
 				    bu64[2] / 1000, (bu64[2] % 1000) / 100, bu64[3] / 1000, (bu64[3] % 1000) / 100,
 				    bu64[4] / 1000, (bu64[4] % 1000) / 100, bu32[0], bu32[2],
-				    bu64[5] / 1000, (bu64[5] % 1000) / 100, bu64[6] / 1000, (bu64[6] % 1000) / 100,
-				    bu64[7] / 1000, (bu64[7] % 1000) / 100, bu32[3], bu32[4], bu64[8], bu64[9],
-				    hints[0] / 1000, hints[2] / 1000, hints[3] / 1000, hints[6] / 1000,
-				    hints[10] / 1000, hints[11] / 1000, hints[14] / 1000, hints[20] / 1000);
+				    bu64[5] / 1000, (bu64[5] % 1000) / 100, bu32[3]);
 				loader_log_line(dline);
 				IOLog("%s", dline);
+				if (bu32[6] + bu32[7] > 0) {
+					snprintf(dline, sizeof(dline),
+					    "bili_prof(" HAKIOS_GL_VERSION "): samp=%u(u=%u k=%u) ktop=%#llx(%u),%#llx(%u) utop=%#llx(%u),%#llx(%u)\n",
+					    bu32[6] + bu32[7], bu32[6], bu32[7],
+					    bu64[13], bu32[8], bu64[14], bu32[9],
+					    bu64[15], bu32[10], bu64[16], bu32[11]);
+					loader_log_line(dline);
+					IOLog("%s", dline);
+				}
 			}
 			if (hakios_ufs_win_take(uu64)) {
 				snprintf(dline, sizeof(dline),

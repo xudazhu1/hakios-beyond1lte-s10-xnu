@@ -350,8 +350,9 @@ uint64_t    perfcontrol_failsafe_starvation_threshold;
 extern char *proc_name_address(struct proc *p);
 #endif /* __arm64__ */
 
-/* (gl1343 diagnostic) track bili-universal main thread on-CPU / off-CPU / block_hint */
+/* (gl1343/gl1347 diagnostic) track bili-universal main thread on-CPU (big/mid/lit), off-CPU & PC samples */
 #define HAKIOS_BILI_HINTS 21
+#define HAKIOS_BILI_PC_SLOTS 8
 static struct {
 	uint64_t on_time;
 	uint64_t off_time;
@@ -359,6 +360,8 @@ static struct {
 	uint64_t off_ev;
 	uint32_t off_state;
 	uint8_t  off_hint;
+	uint8_t  on_cpu;
+	uint8_t  on_max_cpu;
 	uint8_t  active;
 	uint32_t cpu_mask;
 	uint32_t on_slow_n;
@@ -366,6 +369,9 @@ static struct {
 	uint32_t slow_hint;
 	uint32_t slow_state;
 	uint64_t on_us_sum;
+	uint64_t on_big_us;
+	uint64_t on_mid_us;
+	uint64_t on_lit_us;
 	uint64_t on_max_us;
 	uint64_t wait_us_sum;
 	uint64_t preempt_us_sum;
@@ -376,6 +382,12 @@ static struct {
 	uint64_t slow_cont;
 	uint64_t slow_ev;
 	uint64_t hint_us[HAKIOS_BILI_HINTS];
+	uint32_t samp_user;
+	uint32_t samp_kern;
+	uint64_t kpc[HAKIOS_BILI_PC_SLOTS];
+	uint32_t kcnt[HAKIOS_BILI_PC_SLOTS];
+	uint64_t upc[HAKIOS_BILI_PC_SLOTS];
+	uint32_t ucnt[HAKIOS_BILI_PC_SLOTS];
 } g_hakios_bili_diag;
 
 static inline bool
@@ -411,13 +423,22 @@ hakios_bili_diag_switch(thread_t self, thread_t next, uint64_t ctime)
 	}
 	if (hakios_is_bili_main_thread(self)) {
 		uint64_t prev_on = g_hakios_bili_diag.on_time;
+		uint8_t cur_cpu = g_hakios_bili_diag.on_cpu;
 		if (prev_on != 0 && ctime > prev_on) {
 			uint64_t ns = 0;
 			absolutetime_to_nanoseconds(ctime - prev_on, &ns);
 			uint64_t us = ns / 1000;
 			g_hakios_bili_diag.on_us_sum += us;
+			if (cur_cpu >= 6) {
+				g_hakios_bili_diag.on_big_us += us;
+			} else if (cur_cpu >= 4) {
+				g_hakios_bili_diag.on_mid_us += us;
+			} else {
+				g_hakios_bili_diag.on_lit_us += us;
+			}
 			if (us > g_hakios_bili_diag.on_max_us) {
 				g_hakios_bili_diag.on_max_us = us;
+				g_hakios_bili_diag.on_max_cpu = cur_cpu;
 			}
 			if (us >= 15000) {
 				g_hakios_bili_diag.on_slow_n++;
@@ -432,8 +453,10 @@ hakios_bili_diag_switch(thread_t self, thread_t next, uint64_t ctime)
 	}
 	if (hakios_is_bili_main_thread(next)) {
 		uint64_t prev_off = g_hakios_bili_diag.off_time;
+		uint32_t ncpu = (uint32_t)current_processor()->cpu_id;
 		g_hakios_bili_diag.on_time = ctime;
-		g_hakios_bili_diag.cpu_mask |= (1u << current_processor()->cpu_id);
+		g_hakios_bili_diag.on_cpu = (uint8_t)ncpu;
+		g_hakios_bili_diag.cpu_mask |= (1u << ncpu);
 		if (prev_off != 0 && ctime > prev_off) {
 			uint64_t ns = 0, runq_ns = 0;
 			absolutetime_to_nanoseconds(ctime - prev_off, &ns);
@@ -471,6 +494,44 @@ hakios_bili_diag_switch(thread_t self, thread_t next, uint64_t ctime)
 	}
 }
 
+void hakios_bili_tick_sample(unsigned int user_mode, uintptr_t pc);
+void
+hakios_bili_tick_sample(unsigned int user_mode, uintptr_t pc)
+{
+	thread_t self = current_thread();
+	if (!hakios_is_bili_main_thread(self)) {
+		return;
+	}
+	uint64_t *pcs;
+	uint32_t *cnts;
+	uint64_t key;
+	if (user_mode) {
+		g_hakios_bili_diag.samp_user++;
+		pcs = g_hakios_bili_diag.upc;
+		cnts = g_hakios_bili_diag.ucnt;
+		key = (uint64_t)pc & ~0xfffULL; /* 4KB page bucket for user space */
+	} else {
+		g_hakios_bili_diag.samp_kern++;
+		pcs = g_hakios_bili_diag.kpc;
+		cnts = g_hakios_bili_diag.kcnt;
+		key = (uint64_t)VM_KERNEL_UNSLIDE(pc);
+	}
+	int empty = -1;
+	for (int i = 0; i < HAKIOS_BILI_PC_SLOTS; i++) {
+		if (cnts[i] != 0 && pcs[i] == key) {
+			cnts[i]++;
+			return;
+		}
+		if (cnts[i] == 0 && empty < 0) {
+			empty = i;
+		}
+	}
+	if (empty >= 0) {
+		pcs[empty] = key;
+		cnts[empty] = 1;
+	}
+}
+
 int hakios_bili_sched_take(uint64_t *u64, uint32_t *u32, uint64_t *hint_us);
 int
 hakios_bili_sched_take(uint64_t *u64, uint32_t *u32, uint64_t *hint_us)
@@ -488,11 +549,38 @@ hakios_bili_sched_take(uint64_t *u64, uint32_t *u32, uint64_t *hint_us)
 	u64[7] = g_hakios_bili_diag.slow_runq_us;
 	u64[8] = g_hakios_bili_diag.slow_cont;
 	u64[9] = g_hakios_bili_diag.slow_ev;
+	u64[10] = g_hakios_bili_diag.on_big_us;
+	u64[11] = g_hakios_bili_diag.on_mid_us;
+	u64[12] = g_hakios_bili_diag.on_lit_us;
+	/* pick top 2 kernel PCs and top 2 user PCs */
+	uint64_t k0 = 0, k1 = 0, u0 = 0, u1 = 0;
+	uint32_t kc0 = 0, kc1 = 0, uc0 = 0, uc1 = 0;
+	for (int i = 0; i < HAKIOS_BILI_PC_SLOTS; i++) {
+		if (g_hakios_bili_diag.kcnt[i] > kc0) {
+			kc1 = kc0; k1 = k0;
+			kc0 = g_hakios_bili_diag.kcnt[i]; k0 = g_hakios_bili_diag.kpc[i];
+		} else if (g_hakios_bili_diag.kcnt[i] > kc1) {
+			kc1 = g_hakios_bili_diag.kcnt[i]; k1 = g_hakios_bili_diag.kpc[i];
+		}
+		if (g_hakios_bili_diag.ucnt[i] > uc0) {
+			uc1 = uc0; u1 = u0;
+			uc0 = g_hakios_bili_diag.ucnt[i]; u0 = g_hakios_bili_diag.upc[i];
+		} else if (g_hakios_bili_diag.ucnt[i] > uc1) {
+			uc1 = g_hakios_bili_diag.ucnt[i]; u1 = g_hakios_bili_diag.upc[i];
+		}
+		g_hakios_bili_diag.kcnt[i] = 0; g_hakios_bili_diag.kpc[i] = 0;
+		g_hakios_bili_diag.ucnt[i] = 0; g_hakios_bili_diag.upc[i] = 0;
+	}
+	u64[13] = k0; u64[14] = k1; u64[15] = u0; u64[16] = u1;
 	u32[0] = g_hakios_bili_diag.cpu_mask;
 	u32[1] = g_hakios_bili_diag.on_slow_n;
 	u32[2] = g_hakios_bili_diag.off_slow_n;
 	u32[3] = g_hakios_bili_diag.slow_hint;
 	u32[4] = g_hakios_bili_diag.slow_state;
+	u32[5] = g_hakios_bili_diag.on_max_cpu;
+	u32[6] = g_hakios_bili_diag.samp_user;
+	u32[7] = g_hakios_bili_diag.samp_kern;
+	u32[8] = kc0; u32[9] = kc1; u32[10] = uc0; u32[11] = uc1;
 	for (int i = 0; i < HAKIOS_BILI_HINTS; i++) {
 		hint_us[i] = g_hakios_bili_diag.hint_us[i];
 		g_hakios_bili_diag.hint_us[i] = 0;
@@ -503,7 +591,11 @@ hakios_bili_sched_take(uint64_t *u64, uint32_t *u32, uint64_t *hint_us)
 	g_hakios_bili_diag.off_slow_n = 0;
 	g_hakios_bili_diag.slow_hint = 0;
 	g_hakios_bili_diag.slow_state = 0;
+	g_hakios_bili_diag.on_max_cpu = 0;
 	g_hakios_bili_diag.on_us_sum = 0;
+	g_hakios_bili_diag.on_big_us = 0;
+	g_hakios_bili_diag.on_mid_us = 0;
+	g_hakios_bili_diag.on_lit_us = 0;
 	g_hakios_bili_diag.on_max_us = 0;
 	g_hakios_bili_diag.wait_us_sum = 0;
 	g_hakios_bili_diag.preempt_us_sum = 0;
@@ -513,6 +605,8 @@ hakios_bili_sched_take(uint64_t *u64, uint32_t *u32, uint64_t *hint_us)
 	g_hakios_bili_diag.slow_runq_us = 0;
 	g_hakios_bili_diag.slow_cont = 0;
 	g_hakios_bili_diag.slow_ev = 0;
+	g_hakios_bili_diag.samp_user = 0;
+	g_hakios_bili_diag.samp_kern = 0;
 	return 1;
 }
 
