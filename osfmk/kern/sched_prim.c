@@ -2128,8 +2128,9 @@ sched_SMT_balance(processor_t cprocessor, processor_set_t cpset)
 		for (int cpuid = lsb_first(running_secondaries); cpuid >= 0; cpuid = lsb_next(running_secondaries, cpuid)) {
 			processor_t sprocessor = processor_array[cpuid];
 
+			/* (gl1333) Do not pull UTILITY/BACKGROUND threads (pri <= BASEPRI_UTILITY) off slow cores onto primaries. */
 			if (sprocessor->current_pri < BASEPRI_RTQUEUES && sprocessor->current_pri > highest &&
-			    sprocessor->current_pri > MINPRI) {
+			    sprocessor->current_pri > BASEPRI_UTILITY) {
 				highest = sprocessor->current_pri;
 				ast_processor = sprocessor;
 			}
@@ -2615,8 +2616,12 @@ restart:
 
 		bool needs_smt_rebalance = !is_yielding && thread->sched_pri < BASEPRI_RTQUEUES && processor->processor_primary != processor;
 		if (needs_smt_rebalance && sched_slow_secondaries) {
-			/* (a slower core of its own: worth leaving only for a faster one that is idle) */
-			needs_smt_rebalance = (pset->recommended_bitmask & pset->primary_map & pset->cpu_state_map[PROCESSOR_IDLE]) != 0;
+			/* (a slower core of its own: worth leaving only for a faster one that is idle; keep UT/BG on slow cores) */
+			if (thread->th_sched_bucket == TH_BUCKET_SHARE_UT || thread->th_sched_bucket == TH_BUCKET_SHARE_BG) {
+				needs_smt_rebalance = false;
+			} else {
+				needs_smt_rebalance = (pset->recommended_bitmask & pset->primary_map & pset->cpu_state_map[PROCESSOR_IDLE]) != 0;
+			}
 		}
 
 		bool affinity_mismatch   = thread->affinity_set != AFFINITY_SET_NULL && thread->affinity_set->aset_pset != pset;
@@ -5121,6 +5126,13 @@ choose_processor(
 				 * idle processor. The platform layer had an opportunity to provide
 				 * the "least cost idle" processor above.
 				 */
+				if (sched_slow_secondaries &&
+				    (thread->th_sched_bucket == TH_BUCKET_SHARE_UT || thread->th_sched_bucket == TH_BUCKET_SHARE_BG) &&
+				    processor->processor_primary == processor &&
+				    (pset->cpu_state_map[PROCESSOR_IDLE] & ~pset->primary_map & pset->recommended_bitmask) != 0) {
+					processor = PROCESSOR_NULL;
+					break;
+				}
 				if ((thread->sched_pri < BASEPRI_RTQUEUES) || processor_is_fast_track_candidate_for_realtime_thread(pset, processor)) {
 					return processor;
 				}
@@ -5273,6 +5285,21 @@ no_available_cpus:
 	assert(thread->sched_pri < BASEPRI_RTQUEUES);
 
 	do {
+		/*
+		 * (gl1333) Under sched_slow_secondaries, prefer idle secondary (little) cores for
+		 * UTILITY/BACKGROUND threads so big/mid primaries stay clean for foreground UI/APP threads.
+		 */
+		if (sched_slow_secondaries &&
+		    (thread->th_sched_bucket == TH_BUCKET_SHARE_UT || thread->th_sched_bucket == TH_BUCKET_SHARE_BG)) {
+			uint64_t bg_idle_sec = (pset->cpu_state_map[PROCESSOR_IDLE] &
+			    ~pset->primary_map &
+			    pset->recommended_bitmask);
+			int bg_cpu = lsb_first(bg_idle_sec);
+			if (bg_cpu >= 0) {
+				return processor_array[bg_cpu];
+			}
+		}
+
 		/*
 		 * Choose an idle processor, in pset traversal order
 		 */
