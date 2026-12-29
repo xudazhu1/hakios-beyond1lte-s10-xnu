@@ -2187,6 +2187,7 @@ IOMobileFramebuffer::reportFrameTimes(void)
 {
 	static const uint32_t limits[] = { 10, 18, 26, 35, FRAME_TIMES + 1 };
 	uint32_t within[sizeof(limits) / sizeof(limits[0])] = { 0 }, total = 0, sum = 0, half = 0, most = 0;
+	bool got_half = false, got_most = false;
 
 	for (uint32_t ms = 0; ms <= FRAME_TIMES; ms++) {
 		for (uint32_t i = 0; i < sizeof(limits) / sizeof(limits[0]); i++) {
@@ -2199,11 +2200,13 @@ IOMobileFramebuffer::reportFrameTimes(void)
 	}
 	for (uint32_t ms = 0; ms <= FRAME_TIMES && total != 0; ms++) {
 		sum += fFrameTimes[ms];
-		if (half == 0 && 2 * sum >= total) {
-			half = ms + 1;
+		if (!got_half && 2 * sum >= total) {
+			half = ms;   /* (gl1299) floor ms, same wording as fFrameLongest below (max) */
+			got_half = true;
 		}
-		if (most == 0 && 100 * sum >= 95 * total) {
-			most = ms + 1;
+		if (!got_most && 100 * sum >= 95 * total) {
+			most = ms;   /* (gl1299) floor ms, same wording as max below */
+			got_most = true;
 		}
 	}
 	if (total != 0) {
@@ -3155,6 +3158,7 @@ IOMobileFramebuffer::fpsLine(void)
 		{
 			static const uint32_t limits[] = { 10, 18, 26, 35, FRAME_TIMES + 1 };
 			uint32_t within[sizeof(limits) / sizeof(limits[0])] = { 0 }, total = 0, sum = 0, half = 0, most = 0;
+			bool got_half = false, got_most = false;
 
 			for (uint32_t ms = 0; ms <= FRAME_TIMES; ms++) {
 				for (uint32_t i = 0; i < sizeof(limits) / sizeof(limits[0]); i++) {
@@ -3167,11 +3171,13 @@ IOMobileFramebuffer::fpsLine(void)
 			}
 			for (uint32_t ms = 0; ms <= FRAME_TIMES && total != 0; ms++) {
 				sum += gapHist[ms];
-				if (half == 0 && 2 * sum >= total) {
-					half = ms + 1;
+				if (!got_half && 2 * sum >= total) {
+					half = ms;   /* (gl1299) floor ms, same wording as fFrameLongest below (max) */
+					got_half = true;
 				}
-				if (most == 0 && 100 * sum >= 95 * total) {
-					most = ms + 1;
+				if (!got_most && 100 * sum >= 95 * total) {
+					most = ms;   /* (gl1299) floor ms, same wording as max below */
+					got_most = true;
 				}
 			}
 			if (total != 0) {
