@@ -76,7 +76,7 @@ hakios_fps_overlay_erase(void)
  *   CoolMarket 79%
  *   backboardd 57%
  * The count is the frames shown in the last second (one window, no logging). The CPU lines are the CPU time of all
- * processes and of the two busiest over the last half second, in the units cputop prints: 100% is one core's whole
+ * processes and of the two busiest over the last second, in the units cputop prints: 100% is one core's whole
  * time, so eight busy cores read 800%. They come from the same per-task counters proc_taskinfo gives user space, read
  * in the kernel (recount_task_times) under the process list lock. The text is redrawn on every frame because the
  * scan-out buffers change from frame to frame. 5x7 font, 4x, white on black.
@@ -92,7 +92,7 @@ hakios_fps_overlay_erase(void)
 #define FPS_OSD_BOX_H   (7 * FPS_OSD_SCALE + 4)
 #define FPS_OSD_LINES   4
 #define FPS_OSD_AREA_H  ((FPS_OSD_LINES - 1) * FPS_OSD_LINE_H + FPS_OSD_BOX_H)
-#define CPU_OSD_PERIOD_NS (NSEC_PER_SEC / 2)
+#define CPU_OSD_PERIOD_NS NSEC_PER_SEC
 #define CPU_OSD_MAX_PROCS 512
 
 /* 5x7 ASCII 0x20..0x7e, one byte a column, bit 0 the top row (the classic 5x7 font the FPS digits came from) */
@@ -223,7 +223,7 @@ fpsOsdGlyph(char c)
 	return fpsOsdFont[u - 0x20];
 }
 
-/* Every half second: each process's CPU time since the last look, the total and the two busiest. */
+/* Every second: each process's CPU time since the last look, the total and the two busiest. */
 static void
 cpuOsdUpdate(uint64_t now)
 {
@@ -236,8 +236,14 @@ cpuOsdUpdate(uint64_t now)
 	int ncur = 0, i;
 	proc_t p;
 
-	if (cpuOsdWindow != 0 && now > cpuOsdWindow && now - cpuOsdWindow < CPU_OSD_PERIOD_NS) {
-		return;
+	/* now is mach_absolute_time(), not nanoseconds: convert the elapsed ticks before comparing with the period */
+	if (cpuOsdWindow != 0 && now > cpuOsdWindow) {
+		uint64_t elapsed_ns;
+
+		absolutetime_to_nanoseconds(now - cpuOsdWindow, &elapsed_ns);
+		if (elapsed_ns < CPU_OSD_PERIOD_NS) {
+			return;
+		}
 	}
 	span = cpuOsdWindow != 0 && now > cpuOsdWindow ? now - cpuOsdWindow : 0;
 	memset(top, 0, sizeof(top));
