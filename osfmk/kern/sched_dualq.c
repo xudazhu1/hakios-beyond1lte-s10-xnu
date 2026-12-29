@@ -212,6 +212,15 @@ sched_dualq_init(void)
 	}
 }
 
+static inline bool
+hakios_cpu7_exclusive(processor_t processor)
+{
+	return sched_slow_secondaries &&
+	       processor->cpu_id == 7 &&
+	       (processor->processor_set->recommended_bitmask & (1ULL << 7)) != 0 &&
+	       (processor->processor_set->recommended_bitmask & 0x7fULL) != 0;
+}
+
 static thread_t
 sched_dualq_choose_thread(
 	processor_t      processor,
@@ -221,6 +230,14 @@ sched_dualq_choose_thread(
 	run_queue_t main_runq  = dualq_main_runq(processor);
 	run_queue_t bound_runq = dualq_bound_runq(processor);
 	run_queue_t chosen_runq;
+
+	/* (gl1353) In CPU 7 exclusive mode, only inspect bound_runq so main_runq cannot starve it. */
+	if (hakios_cpu7_exclusive(processor)) {
+		if (bound_runq->count > 0 && bound_runq->highq >= priority) {
+			return run_queue_dequeue(bound_runq, SCHED_HEADQ);
+		}
+		return THREAD_NULL;
+	}
 
 	if (bound_runq->highq < priority &&
 	    main_runq->highq < priority) {
@@ -316,6 +333,9 @@ sched_dualq_processor_enqueue(
 static boolean_t
 sched_dualq_processor_queue_empty(processor_t processor)
 {
+	if (hakios_cpu7_exclusive(processor)) {
+		return dualq_bound_runq(processor)->count == 0;
+	}
 	return dualq_main_runq(processor)->count == 0 &&
 	       dualq_bound_runq(processor)->count == 0;
 }
@@ -334,6 +354,22 @@ sched_dualq_processor_csw_check(processor_t processor)
 	run_queue_t bound_runq = dualq_bound_runq(processor);
 
 	assert(processor->active_thread != NULL);
+
+	if (hakios_cpu7_exclusive(processor)) {
+		pri = bound_runq->highq;
+		if (processor->first_timeslice) {
+			has_higher = (pri > processor->current_pri);
+		} else {
+			has_higher = (pri >= processor->current_pri);
+		}
+		if (has_higher) {
+			if (bound_runq->urgency > 0) {
+				return AST_PREEMPT | AST_URGENT;
+			}
+			return AST_PREEMPT;
+		}
+		return AST_NONE;
+	}
 
 	pri = MAX(main_runq->highq, bound_runq->highq);
 
@@ -366,7 +402,9 @@ sched_dualq_processor_queue_has_priority(processor_t    processor,
 	run_queue_t main_runq  = dualq_main_runq(processor);
 	run_queue_t bound_runq = dualq_bound_runq(processor);
 
-	int qpri = MAX(main_runq->highq, bound_runq->highq);
+	int qpri = hakios_cpu7_exclusive(processor)
+	    ? bound_runq->highq
+	    : MAX(main_runq->highq, bound_runq->highq);
 
 	if (gte) {
 		return qpri >= priority;
