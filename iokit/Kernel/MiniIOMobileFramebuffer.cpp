@@ -33,6 +33,10 @@
 #include <sys/systm.h>
 #include <sys/proc.h>
 #include <sys/sysctl.h>
+extern "C" {
+#include <sys/proc_internal.h>
+}
+#include <kern/recount.h>
 
 /* HakiOS: the image's glNNNN number (from build.sh), stamped into the fps_log lines for capture tools */
 #ifndef HAKIOS_GL_VERSION
@@ -66,9 +70,16 @@ hakios_fps_overlay_erase(void)
 }
 
 /*
- * On-screen frame rate, drawn by the kernel into the composed frame at the top left, on the third line.
- * The count is the frames shown in the last second (one window, no logging); the text is redrawn on
- * every frame because the scan-out buffers change from frame to frame. 5x7 font, 4x, white on black.
+ * On-screen frame rate and CPU use, drawn by the kernel into the composed frame at the top left, from the third line:
+ *   FPS 60
+ *   CPU 146%
+ *   CoolMarket 79%
+ *   backboardd 57%
+ * The count is the frames shown in the last second (one window, no logging). The CPU lines are the CPU time of all
+ * processes and of the two busiest over the last half second, in the units cputop prints: 100% is one core's whole
+ * time, so eight busy cores read 800%. They come from the same per-task counters proc_taskinfo gives user space, read
+ * in the kernel (recount_task_times) under the process list lock. The text is redrawn on every frame because the
+ * scan-out buffers change from frame to frame. 5x7 font, 4x, white on black.
  */
 #define FPS_OSD_SCALE   4
 #define FPS_OSD_CHAR_W  (5 * FPS_OSD_SCALE)
@@ -76,10 +87,32 @@ hakios_fps_overlay_erase(void)
 #define FPS_OSD_LINE_H  (7 * FPS_OSD_SCALE + 8)
 #define FPS_OSD_X       8
 #define FPS_OSD_Y       (8 + 2 * FPS_OSD_LINE_H)
-#define FPS_OSD_BOX_W   (8 * FPS_OSD_STEP + 4)
+#define FPS_OSD_COLS    18
+#define FPS_OSD_BOX_W   (FPS_OSD_COLS * FPS_OSD_STEP + 4)
 #define FPS_OSD_BOX_H   (7 * FPS_OSD_SCALE + 4)
+#define FPS_OSD_LINES   4
+#define FPS_OSD_AREA_H  ((FPS_OSD_LINES - 1) * FPS_OSD_LINE_H + FPS_OSD_BOX_H)
+#define CPU_OSD_PERIOD_NS (NSEC_PER_SEC / 2)
+#define CPU_OSD_MAX_PROCS 512
 
-static const uint8_t fpsOsdDigits[10][5] = {
+/* 5x7 ASCII 0x20..0x7e, one byte a column, bit 0 the top row (the classic 5x7 font the FPS digits came from) */
+static const uint8_t fpsOsdFont[95][5] = {
+	{0x00, 0x00, 0x00, 0x00, 0x00}, /*   */
+	{0x00, 0x00, 0x5F, 0x00, 0x00}, /* ! */
+	{0x00, 0x07, 0x00, 0x07, 0x00}, /* " */
+	{0x14, 0x7F, 0x14, 0x7F, 0x14}, /* # */
+	{0x24, 0x2A, 0x7F, 0x2A, 0x12}, /* $ */
+	{0x23, 0x13, 0x08, 0x64, 0x62}, /* % */
+	{0x36, 0x49, 0x55, 0x22, 0x50}, /* & */
+	{0x00, 0x05, 0x03, 0x00, 0x00}, /* ' */
+	{0x00, 0x1C, 0x22, 0x41, 0x00}, /* ( */
+	{0x00, 0x41, 0x22, 0x1C, 0x00}, /* ) */
+	{0x14, 0x08, 0x3E, 0x08, 0x14}, /* * */
+	{0x08, 0x08, 0x3E, 0x08, 0x08}, /* + */
+	{0x00, 0x50, 0x30, 0x00, 0x00}, /* , */
+	{0x08, 0x08, 0x08, 0x08, 0x08}, /* - */
+	{0x00, 0x60, 0x60, 0x00, 0x00}, /* . */
+	{0x20, 0x10, 0x08, 0x04, 0x02}, /* / */
 	{0x3E, 0x51, 0x49, 0x45, 0x3E}, /* 0 */
 	{0x00, 0x42, 0x7F, 0x40, 0x00}, /* 1 */
 	{0x42, 0x61, 0x51, 0x49, 0x46}, /* 2 */
@@ -90,36 +123,198 @@ static const uint8_t fpsOsdDigits[10][5] = {
 	{0x01, 0x71, 0x09, 0x05, 0x03}, /* 7 */
 	{0x36, 0x49, 0x49, 0x49, 0x36}, /* 8 */
 	{0x06, 0x49, 0x49, 0x29, 0x1E}, /* 9 */
+	{0x00, 0x36, 0x36, 0x00, 0x00}, /* : */
+	{0x00, 0x56, 0x36, 0x00, 0x00}, /* ; */
+	{0x08, 0x14, 0x22, 0x41, 0x00}, /* < */
+	{0x14, 0x14, 0x14, 0x14, 0x14}, /* = */
+	{0x00, 0x41, 0x22, 0x14, 0x08}, /* > */
+	{0x02, 0x01, 0x51, 0x09, 0x06}, /* ? */
+	{0x32, 0x49, 0x79, 0x41, 0x3E}, /* @ */
+	{0x7E, 0x11, 0x11, 0x11, 0x7E}, /* A */
+	{0x7F, 0x49, 0x49, 0x49, 0x36}, /* B */
+	{0x3E, 0x41, 0x41, 0x41, 0x22}, /* C */
+	{0x7F, 0x41, 0x41, 0x22, 0x1C}, /* D */
+	{0x7F, 0x49, 0x49, 0x49, 0x41}, /* E */
+	{0x7F, 0x09, 0x09, 0x09, 0x01}, /* F */
+	{0x3E, 0x41, 0x49, 0x49, 0x7A}, /* G */
+	{0x7F, 0x08, 0x08, 0x08, 0x7F}, /* H */
+	{0x00, 0x41, 0x7F, 0x41, 0x00}, /* I */
+	{0x20, 0x40, 0x41, 0x3F, 0x01}, /* J */
+	{0x7F, 0x08, 0x14, 0x22, 0x41}, /* K */
+	{0x7F, 0x40, 0x40, 0x40, 0x40}, /* L */
+	{0x7F, 0x02, 0x0C, 0x02, 0x7F}, /* M */
+	{0x7F, 0x04, 0x08, 0x10, 0x7F}, /* N */
+	{0x3E, 0x41, 0x41, 0x41, 0x3E}, /* O */
+	{0x7F, 0x09, 0x09, 0x09, 0x06}, /* P */
+	{0x3E, 0x41, 0x51, 0x21, 0x5E}, /* Q */
+	{0x7F, 0x09, 0x19, 0x29, 0x46}, /* R */
+	{0x46, 0x49, 0x49, 0x49, 0x31}, /* S */
+	{0x01, 0x01, 0x7F, 0x01, 0x01}, /* T */
+	{0x3F, 0x40, 0x40, 0x40, 0x3F}, /* U */
+	{0x1F, 0x20, 0x40, 0x20, 0x1F}, /* V */
+	{0x3F, 0x40, 0x38, 0x40, 0x3F}, /* W */
+	{0x63, 0x14, 0x08, 0x14, 0x63}, /* X */
+	{0x07, 0x08, 0x70, 0x08, 0x07}, /* Y */
+	{0x61, 0x51, 0x49, 0x45, 0x43}, /* Z */
+	{0x00, 0x7F, 0x41, 0x41, 0x00}, /* [ */
+	{0x02, 0x04, 0x08, 0x10, 0x20}, /* \\ */
+	{0x00, 0x41, 0x41, 0x7F, 0x00}, /* ] */
+	{0x04, 0x02, 0x01, 0x02, 0x04}, /* ^ */
+	{0x40, 0x40, 0x40, 0x40, 0x40}, /* _ */
+	{0x00, 0x01, 0x02, 0x04, 0x00}, /* ` */
+	{0x20, 0x54, 0x54, 0x54, 0x78}, /* a */
+	{0x7F, 0x48, 0x44, 0x44, 0x38}, /* b */
+	{0x38, 0x44, 0x44, 0x44, 0x20}, /* c */
+	{0x38, 0x44, 0x44, 0x48, 0x7F}, /* d */
+	{0x38, 0x54, 0x54, 0x54, 0x18}, /* e */
+	{0x08, 0x7E, 0x09, 0x01, 0x02}, /* f */
+	{0x0C, 0x52, 0x52, 0x52, 0x3E}, /* g */
+	{0x7F, 0x08, 0x04, 0x04, 0x78}, /* h */
+	{0x00, 0x44, 0x7D, 0x40, 0x00}, /* i */
+	{0x20, 0x40, 0x44, 0x3D, 0x00}, /* j */
+	{0x7F, 0x10, 0x28, 0x44, 0x00}, /* k */
+	{0x00, 0x41, 0x7F, 0x40, 0x00}, /* l */
+	{0x7C, 0x04, 0x18, 0x04, 0x78}, /* m */
+	{0x7C, 0x08, 0x04, 0x04, 0x78}, /* n */
+	{0x38, 0x44, 0x44, 0x44, 0x38}, /* o */
+	{0x7C, 0x14, 0x14, 0x14, 0x08}, /* p */
+	{0x08, 0x14, 0x14, 0x18, 0x7C}, /* q */
+	{0x7C, 0x08, 0x04, 0x04, 0x08}, /* r */
+	{0x48, 0x54, 0x54, 0x54, 0x20}, /* s */
+	{0x04, 0x3F, 0x44, 0x40, 0x20}, /* t */
+	{0x3C, 0x40, 0x40, 0x20, 0x7C}, /* u */
+	{0x1C, 0x20, 0x40, 0x20, 0x1C}, /* v */
+	{0x3C, 0x40, 0x30, 0x40, 0x3C}, /* w */
+	{0x44, 0x28, 0x10, 0x28, 0x44}, /* x */
+	{0x0C, 0x50, 0x50, 0x50, 0x3C}, /* y */
+	{0x44, 0x64, 0x54, 0x4C, 0x44}, /* z */
+	{0x00, 0x08, 0x36, 0x41, 0x00}, /* { */
+	{0x00, 0x00, 0x7F, 0x00, 0x00}, /* | */
+	{0x00, 0x41, 0x36, 0x08, 0x00}, /* } */
+	{0x08, 0x04, 0x08, 0x10, 0x08}, /* ~ */
 };
-static const uint8_t fpsOsdF[5] = {0x7F, 0x09, 0x09, 0x09, 0x01};
-static const uint8_t fpsOsdP[5] = {0x7F, 0x09, 0x09, 0x09, 0x06};
-static const uint8_t fpsOsdS[5] = {0x46, 0x49, 0x49, 0x49, 0x31};
-static const uint8_t fpsOsdSpace[5] = {0, 0, 0, 0, 0};
+
+struct cpuOsdSample {
+	int32_t pid;
+	uint64_t time;          /* user + system, mach_absolute_time units */
+};
 
 static uint64_t fpsOsdWindow;
 static uint32_t fpsOsdFrames;
 static uint32_t fpsOsdValue;
 static char fpsOsdText[16] = "FPS --";
+static uint32_t fpsOsdEraseW;
+
+static char cpuOsdTotal[16] = "CPU --";
+static char cpuOsdTop1[32];
+static char cpuOsdTop2[32];
+static struct cpuOsdSample cpuOsdPrev[CPU_OSD_MAX_PROCS];
+static int cpuOsdPrevCount;
+static uint64_t cpuOsdWindow;
 
 static const uint8_t *
 fpsOsdGlyph(char c)
 {
-	if (c >= '0' && c <= '9') {
-		return fpsOsdDigits[c - '0'];
+	unsigned char u = (unsigned char) c;
+
+	if (u < 0x20 || u > 0x7e) {
+		return NULL;
 	}
-	if (c == 'F') {
-		return fpsOsdF;
+	return fpsOsdFont[u - 0x20];
+}
+
+/* Every half second: each process's CPU time since the last look, the total and the two busiest. */
+static void
+cpuOsdUpdate(uint64_t now)
+{
+	static struct cpuOsdSample cur[CPU_OSD_MAX_PROCS];
+	struct {
+		uint64_t delta;
+		char name[MAXCOMLEN + 1];
+	} top[2];
+	uint64_t span, all = 0;
+	int ncur = 0, i;
+	proc_t p;
+
+	if (cpuOsdWindow != 0 && now > cpuOsdWindow && now - cpuOsdWindow < CPU_OSD_PERIOD_NS) {
+		return;
 	}
-	if (c == 'P') {
-		return fpsOsdP;
+	span = cpuOsdWindow != 0 && now > cpuOsdWindow ? now - cpuOsdWindow : 0;
+	memset(top, 0, sizeof(top));
+	proc_list_lock();
+	ALLPROC_FOREACH(p) {
+		struct recount_times_mach t;
+		uint64_t total, then = 0, delta;
+		task_t task;
+		int found = 0;
+
+		if (p->p_pid <= 0) {
+			continue;
+		}
+		task = proc_task(p);
+		if (task == NULL) {
+			continue;
+		}
+		t = recount_task_times(task);
+		total = t.rtm_user + t.rtm_system;
+		for (i = 0; i < cpuOsdPrevCount; i++) {
+			if (cpuOsdPrev[i].pid == p->p_pid) {
+				then = cpuOsdPrev[i].time;
+				found = 1;
+				break;
+			}
+		}
+		delta = found ? (total > then ? total - then : 0) : total;
+		if (ncur < CPU_OSD_MAX_PROCS) {
+			cur[ncur].pid = p->p_pid;
+			cur[ncur].time = total;
+			ncur++;
+		}
+		if (delta == 0 || span == 0) {
+			continue;
+		}
+		all += delta;
+		if (delta > top[0].delta) {
+			top[1] = top[0];
+			top[0].delta = delta;
+			snprintf(top[0].name, sizeof(top[0].name), "%.12s", p->p_comm);
+		} else if (delta > top[1].delta) {
+			top[1].delta = delta;
+			snprintf(top[1].name, sizeof(top[1].name), "%.12s", p->p_comm);
+		}
 	}
-	if (c == 'S') {
-		return fpsOsdS;
+	proc_list_unlock();
+	if (ncur > 0) {
+		memcpy(cpuOsdPrev, cur, sizeof(cur[0]) * (size_t) ncur);
+		cpuOsdPrevCount = ncur;
 	}
-	if (c == ' ') {
-		return fpsOsdSpace;
+	if (span != 0) {
+		uint64_t pct = (all * 100 + span / 2) / span;
+
+		if (pct > 999) {
+			pct = 999;
+		}
+		snprintf(cpuOsdTotal, sizeof(cpuOsdTotal), "CPU %llu%%", (unsigned long long) pct);
+		if (top[0].delta != 0) {
+			pct = (top[0].delta * 100 + span / 2) / span;
+			if (pct > 999) {
+				pct = 999;
+			}
+			snprintf(cpuOsdTop1, sizeof(cpuOsdTop1), "%s %llu%%", top[0].name, (unsigned long long) pct);
+		} else {
+			cpuOsdTop1[0] = '\0';
+		}
+		if (top[1].delta != 0) {
+			pct = (top[1].delta * 100 + span / 2) / span;
+			if (pct > 999) {
+				pct = 999;
+			}
+			snprintf(cpuOsdTop2, sizeof(cpuOsdTop2), "%s %llu%%", top[1].name, (unsigned long long) pct);
+		} else {
+			cpuOsdTop2[0] = '\0';
+		}
 	}
-	return NULL;
+	cpuOsdWindow = now;
 }
 
 static void
@@ -130,6 +325,7 @@ fpsOsdTick(void)
 	fpsOsdFrames++;
 	if (fpsOsdWindow == 0) {
 		fpsOsdWindow = now;
+		cpuOsdUpdate(now);
 		return;
 	}
 	absolutetime_to_nanoseconds(now - fpsOsdWindow, &elapsed);
@@ -146,28 +342,15 @@ fpsOsdTick(void)
 		fpsOsdFrames = 0;
 		fpsOsdWindow = now;
 	}
+	cpuOsdUpdate(now);
 }
 
 static void
-fpsOsdDraw(uint8_t * base, uint32_t width, uint32_t height, uint32_t rowbytes)
+fpsOsdDrawLine(uint8_t * base, uint32_t width, uint32_t rowbytes, uint32_t y0, const char * text)
 {
-	uint32_t x0 = FPS_OSD_X, y0 = FPS_OSD_Y;
-
-	if (base == NULL || width < x0 + FPS_OSD_BOX_W || height < y0 + FPS_OSD_BOX_H ||
-	    rowbytes < (x0 + FPS_OSD_BOX_W) * 4) {
-		return;
-	}
-	/* the black ground (two pixels of margin), so the next frame's digits never leave old ones behind */
-	for (uint32_t y = 0; y < FPS_OSD_BOX_H; y++) {
-		uint32_t * row = (uint32_t *) (base + (size_t) (y0 - 2 + y) * rowbytes) + (x0 - 2);
-
-		for (uint32_t x = 0; x < FPS_OSD_BOX_W; x++) {
-			row[x] = 0xFF000000u;
-		}
-	}
-	for (size_t i = 0; fpsOsdText[i] != '\0'; i++) {
-		const uint8_t * glyph = fpsOsdGlyph(fpsOsdText[i]);
-		uint32_t cx = x0 + (uint32_t) i * FPS_OSD_STEP;
+	for (size_t i = 0; text[i] != '\0' && i < FPS_OSD_COLS; i++) {
+		const uint8_t * glyph = fpsOsdGlyph(text[i]);
+		uint32_t cx = FPS_OSD_X + (uint32_t) i * FPS_OSD_STEP;
 
 		if (glyph == NULL || cx + FPS_OSD_CHAR_W > width) {
 			continue;
@@ -189,6 +372,46 @@ fpsOsdDraw(uint8_t * base, uint32_t width, uint32_t height, uint32_t rowbytes)
 				}
 			}
 		}
+	}
+}
+
+static void
+fpsOsdDraw(uint8_t * base, uint32_t width, uint32_t height, uint32_t rowbytes)
+{
+	const char * lines[FPS_OSD_LINES] = { fpsOsdText, cpuOsdTotal, cpuOsdTop1, cpuOsdTop2 };
+	uint32_t x0 = FPS_OSD_X, y0 = FPS_OSD_Y;
+	uint32_t maxlen = 0, boxw;
+	int i;
+
+	if (base == NULL || width < x0 + FPS_OSD_BOX_W || height < y0 + FPS_OSD_AREA_H ||
+	    rowbytes < (x0 + FPS_OSD_BOX_W) * 4) {
+		return;
+	}
+	for (i = 0; i < FPS_OSD_LINES; i++) {
+		size_t n = strlen(lines[i]);
+
+		if (n > maxlen) {
+			maxlen = (uint32_t) n;
+		}
+	}
+	if (maxlen > FPS_OSD_COLS) {
+		maxlen = FPS_OSD_COLS;
+	}
+	boxw = maxlen * FPS_OSD_STEP + 4;
+	if (boxw < fpsOsdEraseW) {
+		boxw = fpsOsdEraseW;
+	}
+	fpsOsdEraseW = boxw;
+	/* the black ground (two pixels of margin) over all four lines, so the next frame's text never leaves old pixels */
+	for (uint32_t y = 0; y < FPS_OSD_AREA_H; y++) {
+		uint32_t * row = (uint32_t *) (base + (size_t) (y0 - 2 + y) * rowbytes) + (x0 - 2);
+
+		for (uint32_t x = 0; x < boxw; x++) {
+			row[x] = 0xFF000000u;
+		}
+	}
+	for (i = 0; i < FPS_OSD_LINES; i++) {
+		fpsOsdDrawLine(base, width, rowbytes, y0 + (uint32_t) i * FPS_OSD_LINE_H, lines[i]);
 	}
 	__asm__ volatile ("dsb sy" ::: "memory");
 }
