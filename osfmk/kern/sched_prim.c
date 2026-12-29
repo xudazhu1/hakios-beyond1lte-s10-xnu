@@ -2367,6 +2367,16 @@ sched_vm_group_maintenance(void)
 
 int sched_allow_rt_smt = 1;
 bool sched_slow_secondaries = false;
+
+/* (gl1354) True when CPU 7 is in exclusive mode (reserved for bound foreground main thread, no RT). */
+static inline bool
+hakios_cpu7_exclusive_p(processor_set_t pset, processor_t processor)
+{
+	return sched_slow_secondaries &&
+	       processor->cpu_id == 7 &&
+	       (pset->recommended_bitmask & (1ULL << 7)) != 0 &&
+	       (pset->recommended_bitmask & 0x7fULL) != 0;
+}
 int sched_avoid_cpu0 = SCHED_AVOID_CPU0;
 int sched_allow_rt_steal = 1;
 int sched_backup_cpu_timeout_count = 5; /* The maximum number of 10us delays to wait before using a backup cpu */
@@ -2863,7 +2873,7 @@ restart:
 				 */
 				idle_reason = 1;
 				goto send_followup_ipi_before_idle;
-			} else if (rt_runq_count(pset)) {
+			} else if (rt_runq_count(pset) && !hakios_cpu7_exclusive_p(pset, processor)) {
 				bool ok_to_run_realtime_thread = sched_ok_to_run_realtime_thread(pset, processor, false);
 				/* Give the current RT thread a chance to complete */
 				ok_to_run_realtime_thread |= (thread->sched_pri >= BASEPRI_RTQUEUES && processor->first_timeslice);
@@ -3032,7 +3042,7 @@ restart:
 				return thread;
 			}
 
-			if ((rt_runq_count(pset) == 0) &&
+			if ((rt_runq_count(pset) == 0 || !ok_to_run_realtime_thread) &&
 			    SCHED(processor_queue_has_priority)(processor, thread->sched_pri, TRUE) == FALSE) {
 				/* This thread is still the highest priority runnable (non-idle) thread */
 				processor->deadline = RT_DEADLINE_NONE;
@@ -4931,7 +4941,7 @@ sched_rt_choose_thread(processor_set_t pset)
 		KTRC(MACHDBG_CODE(DBG_MACH_SCHED, MACH_RT_SIGNAL_SPILL) | DBG_FUNC_END, processor->cpu_id, pset->rt_pending_spill_cpu_mask, 0, 4);
 	}
 
-	if (rt_runq_count(pset) > 0) {
+	if (rt_runq_count(pset) > 0 && !hakios_cpu7_exclusive_p(pset, processor)) {
 		thread_t new_thread = rt_runq_dequeue(SCHED(rt_runq)(pset));
 		assert(new_thread != THREAD_NULL);
 		pset_update_rt_stealable_state(pset);
@@ -5356,7 +5366,11 @@ processor_setrun(
 				bit_clear(pset->pending_AST_PREEMPT_cpu_mask, processor->cpu_id);
 			}
 		} else {
-			sched_ipi_event_t event = (options & SCHED_REBALANCE) ? SCHED_IPI_EVENT_REBALANCE : SCHED_IPI_EVENT_PREEMPT;
+			sched_ipi_event_t event = (options & SCHED_REBALANCE)
+			    ? SCHED_IPI_EVENT_REBALANCE
+			    : ((thread->bound_processor == processor && hakios_cpu7_exclusive_p(pset, processor))
+			        ? SCHED_IPI_EVENT_BOUND_THR
+			        : SCHED_IPI_EVENT_PREEMPT);
 			ipi_type = sched_ipi_action(processor, thread, event);
 		}
 	}
@@ -6237,7 +6251,7 @@ csw_check_locked(
 		return check_reason | AST_PREEMPT | AST_URGENT;
 	}
 
-	if (rt_runq_count(pset) > 0) {
+	if (rt_runq_count(pset) > 0 && !hakios_cpu7_exclusive_p(pset, processor)) {
 		if ((rt_runq_priority(pset) > processor->current_pri) || !processor->first_timeslice) {
 			return check_reason | AST_PREEMPT | AST_URGENT;
 		} else if (deadline_add(rt_runq_earliest_deadline(pset), rt_deadline_epsilon) < processor->deadline) {
@@ -6839,12 +6853,11 @@ processor_idle(
 			break;
 		}
 
+		if (SCHED(processor_bound_count)(processor)) {
+			break;
+		}
 		if (processor->is_recommended && (processor->processor_primary == processor)) {
-			if (rt_runq_count(pset)) {
-				break;
-			}
-		} else {
-			if (SCHED(processor_bound_count)(processor)) {
+			if (rt_runq_count(pset) && !hakios_cpu7_exclusive_p(pset, processor)) {
 				break;
 			}
 		}
