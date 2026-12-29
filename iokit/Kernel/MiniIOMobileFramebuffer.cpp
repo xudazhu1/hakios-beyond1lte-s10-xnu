@@ -223,8 +223,8 @@ fpsOsdGlyph(char c)
 	return fpsOsdFont[u - 0x20];
 }
 
-/* Every second: each process's CPU time since the last look, the total and the two busiest. */
-static void
+/* Every second: each process's CPU time since the last look, the total and the two busiest. True if a line changed. */
+static bool
 cpuOsdUpdate(uint64_t now)
 {
 	static struct cpuOsdSample cur[CPU_OSD_MAX_PROCS];
@@ -232,8 +232,10 @@ cpuOsdUpdate(uint64_t now)
 		uint64_t delta;
 		char name[MAXCOMLEN + 1];
 	} top[2];
+	char total[16] = "", top1[32] = "", top2[32] = "";
 	uint64_t span, all = 0;
 	int ncur = 0, i;
+	bool changed = false;
 	proc_t p;
 
 	/* now is mach_absolute_time(), not nanoseconds: convert the elapsed ticks before comparing with the period */
@@ -242,7 +244,7 @@ cpuOsdUpdate(uint64_t now)
 
 		absolutetime_to_nanoseconds(now - cpuOsdWindow, &elapsed_ns);
 		if (elapsed_ns < CPU_OSD_PERIOD_NS) {
-			return;
+			return false;
 		}
 	}
 	span = cpuOsdWindow != 0 && now > cpuOsdWindow ? now - cpuOsdWindow : 0;
@@ -300,27 +302,36 @@ cpuOsdUpdate(uint64_t now)
 		if (pct > 999) {
 			pct = 999;
 		}
-		snprintf(cpuOsdTotal, sizeof(cpuOsdTotal), "CPU %llu%%", (unsigned long long) pct);
+		snprintf(total, sizeof(total), "CPU %llu%%", (unsigned long long) pct);
 		if (top[0].delta != 0) {
 			pct = (top[0].delta * 100 + span / 2) / span;
 			if (pct > 999) {
 				pct = 999;
 			}
-			snprintf(cpuOsdTop1, sizeof(cpuOsdTop1), "%s %llu%%", top[0].name, (unsigned long long) pct);
-		} else {
-			cpuOsdTop1[0] = '\0';
+			snprintf(top1, sizeof(top1), "%s %llu%%", top[0].name, (unsigned long long) pct);
 		}
 		if (top[1].delta != 0) {
 			pct = (top[1].delta * 100 + span / 2) / span;
 			if (pct > 999) {
 				pct = 999;
 			}
-			snprintf(cpuOsdTop2, sizeof(cpuOsdTop2), "%s %llu%%", top[1].name, (unsigned long long) pct);
-		} else {
-			cpuOsdTop2[0] = '\0';
+			snprintf(top2, sizeof(top2), "%s %llu%%", top[1].name, (unsigned long long) pct);
+		}
+		if (strcmp(total, cpuOsdTotal) != 0) {
+			snprintf(cpuOsdTotal, sizeof(cpuOsdTotal), "%s", total);
+			changed = true;
+		}
+		if (strcmp(top1, cpuOsdTop1) != 0) {
+			snprintf(cpuOsdTop1, sizeof(cpuOsdTop1), "%s", top1);
+			changed = true;
+		}
+		if (strcmp(top2, cpuOsdTop2) != 0) {
+			snprintf(cpuOsdTop2, sizeof(cpuOsdTop2), "%s", top2);
+			changed = true;
 		}
 	}
 	cpuOsdWindow = now;
+	return changed;
 }
 
 static void
@@ -331,7 +342,6 @@ fpsOsdTick(void)
 	fpsOsdFrames++;
 	if (fpsOsdWindow == 0) {
 		fpsOsdWindow = now;
-		cpuOsdUpdate(now);
 		return;
 	}
 	absolutetime_to_nanoseconds(now - fpsOsdWindow, &elapsed);
@@ -348,7 +358,6 @@ fpsOsdTick(void)
 		fpsOsdFrames = 0;
 		fpsOsdWindow = now;
 	}
-	cpuOsdUpdate(now);
 }
 
 static void
@@ -1228,6 +1237,8 @@ public:
 	uint32_t        fLastSurface;
 	uint64_t        fFpsDraw, fFpsDrawMax, fFpsWait, fFpsWaitMax;
 	thread_call_t   fFpsCall;
+	thread_call_t   fOsdCall;               /* (gl1309) the overlay's own timer: every second, frames or not */
+	IOLock *        fShowLock;              /* (gl1309) show()/settle() against the overlay timer (always fShowLock -> fLock) */
 
 	virtual bool start(IOService * provider) APPLE_KEXT_OVERRIDE;
 	void publishModes(void);
@@ -1281,6 +1292,8 @@ public:
 	bool drawOver(const uint8_t * swap, MiniIOSurface ** surfaces);
 	static void fpsFired(thread_call_param_t self, thread_call_param_t unused);
 	void fpsLine(void);
+	static void osdFired(thread_call_param_t self, thread_call_param_t unused);
+	void osdTimer(void);
 	void swapSource(void);
 	int scanned(uintptr_t * base, uint32_t * width, uint32_t * height, uint32_t * rowbytes, unsigned * index);
 };
@@ -1534,6 +1547,7 @@ IOMobileFramebuffer::start(IOService * provider)
 	}
 	fLock = IOLockAlloc();
 	fSwapLock = IOLockAlloc();
+	fShowLock = IOLockAlloc();
 	if (panel_thread_start(&IOMobileFramebuffer::presenterMain, this, &thread) != KERN_SUCCESS) {
 		IOLog("MiniIOMobileFramebuffer: no thread to put frames on the panel with\n");
 		return false;
@@ -1619,6 +1633,14 @@ IOMobileFramebuffer::start(IOService * provider)
 		if (fFpsCall != NULL) {
 			thread_call_enter_delayed(fFpsCall, deadline);
 		}
+	}
+	/* (gl1309) the overlay's CPU lines and, when no frame comes, the overlay itself: always on, fps_log or not */
+	fOsdCall = thread_call_allocate(&IOMobileFramebuffer::osdFired, this);
+	if (fOsdCall != NULL) {
+		uint64_t deadline;
+
+		clock_interval_to_deadline(1000, NSEC_PER_MSEC, &deadline);
+		thread_call_enter_delayed(fOsdCall, deadline);
 	}
 
 	if (gRecSeconds != 0) {
@@ -3428,6 +3450,76 @@ IOMobileFramebuffer::fpsLine(void)
 	thread_call_enter_delayed(fFpsCall, deadline);
 }
 
+void
+IOMobileFramebuffer::osdFired(thread_call_param_t self, thread_call_param_t unused __unused)
+{
+	((IOMobileFramebuffer *) self)->osdTimer();
+}
+
+/*
+ * (gl1309) The overlay's own second: fpsOsdTick() runs from show(), so with the screen still (no new frames) the CPU
+ * lines froze at their last numbers. This timer runs whether or not frames come: it takes the CPU window from the
+ * process list; when no frame has arrived for 500 ms it draws the overlay again onto the buffer the controller scans
+ * (the scan-out front or the surface scanned in place), and after 1.2 s without frames the frame rate goes to 0
+ * instead of keeping the last moving value.
+ */
+void
+IOMobileFramebuffer::osdTimer(void)
+{
+	uint64_t now = mach_absolute_time(), deadline, since_ns = 0;
+	uint8_t * base = NULL;
+	uint32_t w = 0, h = 0, rb = 0;
+	bool changed, idle;
+
+	IOLockLock(fShowLock);
+	changed = cpuOsdUpdate(now);
+	IOLockLock(fLock);
+	if (fFpsLastShow != 0 && now > fFpsLastShow) {
+		absolutetime_to_nanoseconds(now - fFpsLastShow, &since_ns);
+	}
+	idle = fGraphics && (fFpsLastShow == 0 || since_ns >= 500ull * NSEC_PER_MSEC);
+	if (fGraphics && fFpsLastShow != 0 && since_ns >= 1200ull * NSEC_PER_MSEC && fpsOsdValue != 0) {
+		fpsOsdValue = 0;
+		snprintf(fpsOsdText, sizeof(fpsOsdText), "FPS 0");
+		changed = true;
+	}
+	if (changed && idle) {
+		unsigned front = fScanFront, pending = fScanPending, shown;
+
+		if (fScanMode > 0) {
+			MiniIOSurface * surface = fZcPending != NULL && hakios_scanout_latched() ? fZcPending : fZcFront;
+
+			if (surface != NULL && pending >= fScanCount) {
+				base = surface->pixels();
+				w = surface->info.width;
+				h = surface->info.height;
+				rb = surface->info.bytesPerRow;
+			} else {
+				shown = pending < fScanCount && hakios_scanout_latched() ? pending : front;
+				if (shown < fScanCount && fScanBase[shown] != NULL) {
+					base = fScanBase[shown];
+					w = fScanWidth;
+					h = fScanHeight;
+					rb = fScanRowBytes;
+				}
+			}
+		}
+		if (base == NULL && fBase != NULL) {
+			base = fBase;
+			w = fPanelWidth;
+			h = fPanelHeight;
+			rb = fRowBytes;
+		}
+		if (base != NULL) {
+			fpsOsdDraw(base, w, h, rb);
+		}
+	}
+	IOLockUnlock(fLock);
+	IOLockUnlock(fShowLock);
+	clock_interval_to_deadline(1000, NSEC_PER_MSEC, &deadline);
+	thread_call_enter_delayed(fOsdCall, deadline);
+}
+
 /*
  * The frame on the panel once more, filtered (fb_filter=2): the same layers from the same surfaces where show() put
  * them, nothing else (no turn to wait for, no swap to hand on, nothing counted). Its surfaces were held since.
@@ -3440,6 +3532,7 @@ IOMobileFramebuffer::settle(const uint8_t * swap, MiniIOSurface ** surfaces)
 	if (!fGraphics || fScanMode == 2 || fScanMode == -2) {
 		return;
 	}
+	IOLockLock(fShowLock);
 	scanned = scanBegin(coversDisplay(swap, surfaces, fWidth, fHeight));
 	fSettling = true;
 	drawLayers(swap, surfaces);
@@ -3448,6 +3541,7 @@ IOMobileFramebuffer::settle(const uint8_t * swap, MiniIOSurface ** surfaces)
 	if (scanned) {
 		(void) scanEnd();
 	}
+	IOLockUnlock(fShowLock);
 }
 
 /* The 32-bit layers of a swap drawn where fBase points, nothing else (settle(), and a frame drawn again by show()). */
@@ -3902,6 +3996,7 @@ struct DisplayReadHold {
 void
 IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 {
+	IOLockLock(fShowLock);
 	uint32_t set = swapWord(swap, SWAP_LAYERS_SET);
 	uint64_t began = mach_absolute_time(), nanos, ready, shown, drawn;
 	uint32_t layers = 0;
@@ -4161,6 +4256,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	}
 
 	IOLockUnlock(fLock);
+	IOLockUnlock(fShowLock);
 }
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
