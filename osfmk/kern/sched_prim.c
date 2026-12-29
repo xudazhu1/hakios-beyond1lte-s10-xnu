@@ -639,7 +639,7 @@ hakios_bili_sched_take(uint64_t *u64, uint32_t *u32, uint64_t *hint_us)
 	return 1;
 }
 
-/* (gl1345) Return current or last CPU core (0..7) for a task's active/main thread, or -1. Lock-free for OSD. */
+/* (gl1345/gl1351) Return current or last CPU core (0..7) for a task's main thread first, else active thread, or -1. */
 int hakios_task_cur_cpu(task_t task);
 int
 hakios_task_cur_cpu(task_t task)
@@ -647,21 +647,27 @@ hakios_task_cur_cpu(task_t task)
 	if (task == TASK_NULL) {
 		return -1;
 	}
+	if (task->thread_count > 0) {
+		thread_t main_th = (thread_t)(void *)queue_first(&task->threads);
+		if (main_th != THREAD_NULL) {
+			for (int cpu = (int)processor_count - 1; cpu >= 0; cpu--) {
+				processor_t p = processor_array[cpu];
+				if (p != PROCESSOR_NULL && p->state == PROCESSOR_RUNNING && p->active_thread == main_th) {
+					return cpu;
+				}
+			}
+			processor_t lp = main_th->last_processor;
+			if (lp != PROCESSOR_NULL) {
+				return lp->cpu_id;
+			}
+		}
+	}
 	for (int cpu = (int)processor_count - 1; cpu >= 0; cpu--) {
 		processor_t p = processor_array[cpu];
 		if (p != PROCESSOR_NULL && p->state == PROCESSOR_RUNNING) {
 			thread_t th = p->active_thread;
 			if (th != THREAD_NULL && (th->state & TH_IDLE) == 0 && get_threadtask(th) == task) {
 				return cpu;
-			}
-		}
-	}
-	if (task->thread_count > 0) {
-		thread_t main_th = (thread_t)(void *)queue_first(&task->threads);
-		if (main_th != THREAD_NULL) {
-			processor_t lp = main_th->last_processor;
-			if (lp != PROCESSOR_NULL) {
-				return lp->cpu_id;
 			}
 		}
 	}
@@ -2438,7 +2444,7 @@ sched_SMT_balance(processor_t cprocessor, processor_set_t cpset)
 		 */
 		integer_t highest = -1;
 
-		if (cprocessor->processor_primary != cprocessor) {
+		if (cprocessor->processor_primary != cprocessor || cprocessor->cpu_id == 7) {
 			goto smt_balance_exit;
 		}
 		uint64_t running_secondaries = (cpset->cpu_state_map[PROCESSOR_RUNNING] & ~cpset->primary_map &
@@ -3191,19 +3197,20 @@ send_followup_ipi_before_idle:
 		}
 
 		/*
-		 * (gl1350) If CPU 0..5 deferred bili-universal main thread on pset_runq,
-		 * wake an idle M4 big core (CPU 6/7) to run it immediately.
+		 * (gl1351) CPU 7 is exclusively reserved for bili-universal main thread:
+		 * - If CPU 0..6 deferred bili-universal main thread on pset_runq, wake idle CPU 7.
+		 * - If CPU 7 deferred a non-bili thread on pset_runq, wake highest-numbered idle CPU 0..6.
 		 */
-		if (sched_slow_secondaries && processor->cpu_id < 6 &&
-		    !SCHED(processor_queue_empty)(processor)) {
-			uint64_t m4_idle = (pset->cpu_state_map[PROCESSOR_IDLE] &
-			    0xc0ULL & pset->recommended_bitmask);
-			if (m4_idle != 0) {
-				processor_t big_p = processor_array[bit_first(m4_idle)];
-				sched_ipi_type_t wake_ipi = sched_ipi_action(big_p, NULL, SCHED_IPI_EVENT_PREEMPT);
+		if (sched_slow_secondaries && !SCHED(processor_queue_empty)(processor)) {
+			uint64_t target_idle = (processor->cpu_id == 7)
+			    ? (pset->cpu_state_map[PROCESSOR_IDLE] & 0x7fULL & pset->recommended_bitmask)
+			    : (pset->cpu_state_map[PROCESSOR_IDLE] & (1ULL << 7) & pset->recommended_bitmask);
+			if (target_idle != 0) {
+				processor_t wake_p = processor_array[bit_first(target_idle)];
+				sched_ipi_type_t wake_ipi = sched_ipi_action(wake_p, NULL, SCHED_IPI_EVENT_PREEMPT);
 				if (wake_ipi != SCHED_IPI_NONE) {
 					pset_unlock(pset);
-					sched_ipi_perform(big_p, wake_ipi);
+					sched_ipi_perform(wake_p, wake_ipi);
 					pset_lock(pset);
 				}
 			}
@@ -5472,12 +5479,15 @@ choose_processor(
 					processor = PROCESSOR_NULL;
 					break;
 				}
-				/* (gl1350) Keep bili-universal main thread off CPU 0..5 idle fast-track. */
-				if (sched_slow_secondaries && processor->cpu_id < 6 &&
-				    hakios_is_bili_main_thread(thread) &&
-				    (pset->recommended_bitmask & 0xc0ULL) != 0) {
-					processor = PROCESSOR_NULL;
-					break;
+				/* (gl1351) CPU 7 exclusive for bili-universal main thread; drop mismatched idle hints. */
+				if (sched_slow_secondaries &&
+				    (pset->recommended_bitmask & (1ULL << 7)) != 0 &&
+				    (pset->recommended_bitmask & 0x7fULL) != 0) {
+					bool is_bili = hakios_is_bili_main_thread(thread);
+					if ((is_bili && processor->cpu_id != 7) || (!is_bili && processor->cpu_id == 7)) {
+						processor = PROCESSOR_NULL;
+						break;
+					}
 				}
 				if ((thread->sched_pri < BASEPRI_RTQUEUES) || processor_is_fast_track_candidate_for_realtime_thread(pset, processor)) {
 					return processor;
@@ -5631,31 +5641,11 @@ no_available_cpus:
 	assert(thread->sched_pri < BASEPRI_RTQUEUES);
 
 	/*
-	 * (gl1350) Pin bili-universal main thread to M4 big cores (CPU 6/7) whenever online.
-	 * Pick an idle M4 first (CPU 7 then 6), otherwise preempt the lower-priority M4.
+	 * (gl1351) Reserve CPU 7 exclusively for bili-universal main thread when CPU 7 & CPU 0..6 are online.
 	 */
-	if (sched_slow_secondaries && hakios_is_bili_main_thread(thread)) {
-		uint64_t m4_mask = (0xc0ULL & pset->recommended_bitmask);
-		if (m4_mask != 0) {
-			uint64_t m4_idle = (pset->cpu_state_map[PROCESSOR_IDLE] & m4_mask);
-			if (m4_idle != 0) {
-				return processor_array[bit_first(m4_idle)];
-			}
-			processor_t best_m4 = PROCESSOR_NULL;
-			integer_t best_pri = MAXPRI + 1;
-			for (int m4id = bit_first(m4_mask); m4id >= 0; ) {
-				processor_t mp = processor_array[m4id];
-				if (mp != PROCESSOR_NULL && mp->current_pri < best_pri) {
-					best_pri = mp->current_pri;
-					best_m4 = mp;
-				}
-				m4_mask &= ~(1ULL << m4id);
-				m4id = m4_mask ? bit_first(m4_mask) : -1;
-			}
-			if (best_m4 != PROCESSOR_NULL) {
-				return best_m4;
-			}
-		}
+	if (sched_slow_secondaries && hakios_is_bili_main_thread(thread) &&
+	    (pset->recommended_bitmask & (1ULL << 7)) != 0) {
+		return processor_array[7];
 	}
 
 	do {
@@ -5681,6 +5671,9 @@ no_available_cpus:
 		uint64_t idle_primary_map = (pset->cpu_state_map[PROCESSOR_IDLE] &
 		    pset->primary_map &
 		    pset->recommended_bitmask);
+		if (sched_slow_secondaries && (pset->recommended_bitmask & 0x7fULL) != 0) {
+			idle_primary_map &= ~(1ULL << 7); /* (gl1351) keep CPU 7 clear for bili-universal main */
+		}
 
 		/* there shouldn't be a pending AST if the processor is idle */
 		assert((idle_primary_map & pset->pending_AST_URGENT_cpu_mask) == 0);
@@ -5700,6 +5693,9 @@ no_available_cpus:
 		uint64_t active_map = ((pset->cpu_state_map[PROCESSOR_RUNNING] | pset->cpu_state_map[PROCESSOR_DISPATCHING]) &
 		    pset->recommended_bitmask &
 		    ~pset->pending_AST_URGENT_cpu_mask);
+		if (sched_slow_secondaries && (pset->recommended_bitmask & 0x7fULL) != 0) {
+			active_map &= ~(1ULL << 7); /* (gl1351) keep CPU 7 clear for bili-universal main */
+		}
 
 		if (SCHED(priority_is_urgent)(thread->sched_pri) == FALSE) {
 			active_map &= ~pset->pending_AST_PREEMPT_cpu_mask;
@@ -6558,7 +6554,8 @@ thread_prepare_for_handoff(thread_t thread, thread_handoff_option_t option)
 		 */
 		if ((thread->bound_processor == PROCESSOR_NULL || thread->bound_processor == processor)
 		    && (!thread_no_smt(thread))
-		    && (!sched_slow_secondaries || processor->cpu_id >= 6 || !hakios_is_bili_main_thread(thread))
+		    && (!sched_slow_secondaries ||
+		        (hakios_is_bili_main_thread(thread) ? (processor->cpu_id == 7) : (processor->cpu_id != 7)))
 #if __AMP__
 		    && ((thread->th_bound_cluster_id == THREAD_BOUND_CLUSTER_NONE) ||
 		    processor->processor_set->pset_id == thread->th_bound_cluster_id)
@@ -6570,8 +6567,9 @@ thread_prepare_for_handoff(thread_t thread, thread_handoff_option_t option)
 		}
 		thread_unlock(thread);
 	} else {
-		/* (gl1350) Do not direct-handoff bili-universal main thread onto CPU 0..5. */
-		if (!sched_slow_secondaries || current_processor()->cpu_id >= 6 || !hakios_is_bili_main_thread(thread)) {
+		/* (gl1351) Enforce CPU 7 exclusivity on direct-handoff. */
+		if (!sched_slow_secondaries ||
+		    (hakios_is_bili_main_thread(thread) ? (current_processor()->cpu_id == 7) : (current_processor()->cpu_id != 7))) {
 			pulled_thread = thread_run_queue_remove_for_handoff(thread);
 		}
 	}
@@ -8748,6 +8746,9 @@ try_again:
 	}
 
 	cpumap_t primary_map = cpu_map & pset->primary_map;
+	if (sched_slow_secondaries && (pset->recommended_bitmask & 0x7fULL) != 0) {
+		primary_map &= ~(1ULL << 7); /* (gl1351) keep RT threads off CPU 7 */
+	}
 	if (avoid_cpu0) {
 		primary_map = bit_ror64(primary_map, 1);
 	}
@@ -8828,6 +8829,9 @@ out:
 	 * to ensure the thread is enqueued here.
 	 */
 	cpumap_t non_realtime_map = pset_available_cpumap(pset) & pset->primary_map & ~pset->realtime_map;
+	if (sched_slow_secondaries && (pset->recommended_bitmask & 0x7fULL) != 0) {
+		non_realtime_map &= ~(1ULL << 7); /* (gl1351) keep RT threads off CPU 7 */
+	}
 	if (bit_count(non_realtime_map) > rt_runq_count(pset)) {
 		cpu_map = non_realtime_map;
 		assert(cpu_map != 0);
@@ -9015,6 +9019,9 @@ sched_ok_to_run_realtime_thread(processor_set_t pset, processor_t processor, boo
 		ok_to_run_realtime_thread = (sched_allow_rt_smt && all_available_primaries_are_running_realtime_threads(pset, as_backup));
 	}
 #else
+	if (sched_slow_secondaries && processor->cpu_id == 7 && (pset->recommended_bitmask & 0x7fULL) != 0) {
+		return false; /* (gl1351) keep RT threads off CPU 7 */
+	}
 	if (sched_slow_secondaries && processor->processor_primary != processor) {
 		/* (gl1332) Keep RT threads (e.g. backboardd fb_rt) on primary big/mid cores unless all primaries are busy with RT. */
 		cpumap_t avail_primaries = pset_available_cpumap(pset) & pset->primary_map & ~pset->realtime_map;

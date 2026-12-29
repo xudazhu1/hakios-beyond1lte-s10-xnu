@@ -245,13 +245,17 @@ sched_dualq_choose_thread(
 		return run_queue_dequeue(chosen_runq, SCHED_HEADQ);
 	}
 
-	/* (gl1350) Never let CPU 0..5 steal bili-universal main thread when M4 big cores (6/7) are online. */
-	if (sched_slow_secondaries && processor->cpu_id < 6 &&
-	    (processor->processor_set->recommended_bitmask & 0xc0ULL) != 0) {
+	/* (gl1351) CPU 7 is exclusively reserved for bili-universal main thread when CPU 7 & CPU 0..6 are online. */
+	if (sched_slow_secondaries &&
+	    (processor->processor_set->recommended_bitmask & (1ULL << 7)) != 0 &&
+	    (processor->processor_set->recommended_bitmask & 0x7fULL) != 0) {
 		extern bool hakios_is_bili_main_thread(thread_t th);
 		thread_t peek_th = run_queue_peek(chosen_runq);
-		if (peek_th != THREAD_NULL && hakios_is_bili_main_thread(peek_th)) {
-			return THREAD_NULL;
+		if (peek_th != THREAD_NULL) {
+			bool is_bili = hakios_is_bili_main_thread(peek_th);
+			if ((processor->cpu_id == 7 && !is_bili) || (processor->cpu_id != 7 && is_bili)) {
+				return THREAD_NULL;
+			}
 		}
 	}
 
@@ -566,11 +570,13 @@ sched_dualq_thread_avoid_processor(processor_t processor, thread_t thread)
 		return false;
 	}
 
-	/* (gl1350) Force bili-universal main thread off CPU 0..5 onto M4 big cores (6/7). */
-	if (sched_slow_secondaries && processor->cpu_id < 6 &&
-	    (processor->processor_set->recommended_bitmask & 0xc0ULL) != 0) {
+	/* (gl1351) CPU 7 exclusive for bili-universal main thread; evict mismatches. */
+	if (sched_slow_secondaries &&
+	    (processor->processor_set->recommended_bitmask & (1ULL << 7)) != 0 &&
+	    (processor->processor_set->recommended_bitmask & 0x7fULL) != 0) {
 		extern bool hakios_is_bili_main_thread(thread_t th);
-		if (hakios_is_bili_main_thread(thread)) {
+		bool is_bili = hakios_is_bili_main_thread(thread);
+		if ((processor->cpu_id == 7 && !is_bili) || (processor->cpu_id != 7 && is_bili)) {
 			return true;
 		}
 	}
