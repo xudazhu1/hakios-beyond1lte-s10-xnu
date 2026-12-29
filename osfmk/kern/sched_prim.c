@@ -8355,7 +8355,7 @@ try_again:
 		return processor;
 	}
 
-	if (!pset->is_SMT || !sched_allow_rt_smt || !consider_secondaries) {
+	if (!pset->is_SMT || !sched_allow_rt_smt || !consider_secondaries || sched_slow_secondaries) {
 		goto out;
 	}
 
@@ -8429,7 +8429,7 @@ out:
 		return processor_array[cpuid];
 	}
 
-	if (!pset->is_SMT || !sched_allow_rt_smt || !consider_secondaries) {
+	if (!pset->is_SMT || !sched_allow_rt_smt || !consider_secondaries || sched_slow_secondaries) {
 		goto skip_secondaries;
 	}
 
@@ -8608,8 +8608,11 @@ sched_ok_to_run_realtime_thread(processor_set_t pset, processor_t processor, boo
 		ok_to_run_realtime_thread = (sched_allow_rt_smt && all_available_primaries_are_running_realtime_threads(pset, as_backup));
 	}
 #else
-	(void)pset;
-	(void)processor;
+	if (sched_slow_secondaries && processor->processor_primary != processor) {
+		/* (gl1332) Keep RT threads (e.g. backboardd fb_rt) on primary big/mid cores unless all primaries are busy with RT. */
+		cpumap_t avail_primaries = pset_available_cpumap(pset) & pset->primary_map & ~pset->realtime_map;
+		ok_to_run_realtime_thread = (rt_runq_count(pset) > bit_count(avail_primaries));
+	}
 	(void)as_backup;
 #endif
 	return ok_to_run_realtime_thread;
