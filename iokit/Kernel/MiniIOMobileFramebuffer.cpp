@@ -2614,7 +2614,8 @@ IOMobileFramebuffer::present(const uint8_t * swap)
 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
 		MiniIOSurface * held = fSwapSurfaces[slot][layer];
 
-		if (held != NULL && held->scanPhys != 0 && gZeroCopy && (gZcHold & 1)) {
+		/* (gl1360) Mark swapped surfaces in-use even in copy mode so CoreAnimation rotates to a free buffer instead of hitting displayRead. */
+		if (held != NULL && (gZcHold & 1)) {
 			MiniIOSurfaceUse(held, 1);
 			fSwapInUse[slot] |= (uint8_t) (1u << layer);
 		}
