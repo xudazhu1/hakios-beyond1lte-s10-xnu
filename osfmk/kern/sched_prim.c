@@ -6061,6 +6061,14 @@ thread_setrun(
 	assert((thread->state & (TH_RUN | TH_WAIT | TH_UNINT | TH_TERMINATE | TH_TERMINATE2)) == TH_RUN);
 	assert(thread->runq == PROCESSOR_NULL);
 
+	/* (gl1352) Hard-bind bili-universal main thread to exclusive CPU 7 (bound_runq) so 100% stays on M4. */
+	if (sched_slow_secondaries && thread->bound_processor == PROCESSOR_NULL &&
+	    hakios_is_bili_main_thread(thread) &&
+	    processor_count > 7 && processor_array[7] != PROCESSOR_NULL &&
+	    processor_array[7]->is_recommended) {
+		thread->bound_processor = processor_array[7];
+	}
+
 #if CONFIG_PREADOPT_TG
 	/* We know that the thread is not in the runq by virtue of being in this
 	 * function and the thread is not self since we are running. We can safely
