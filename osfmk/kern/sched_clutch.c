@@ -2897,15 +2897,33 @@ sched_clutch_init(void)
 	sched_clutch_tunables_init();
 }
 
+/* (gl1356) True when CPU 7 is in exclusive mode (reserved for bound foreground main thread). */
+static inline bool
+hakios_clutch_cpu7_exclusive(processor_t processor)
+{
+	return sched_slow_secondaries &&
+	       processor->cpu_id == 7 &&
+	       (processor->processor_set->recommended_bitmask & (1ULL << 7)) != 0 &&
+	       (processor->processor_set->recommended_bitmask & 0x7fULL) != 0;
+}
+
 static thread_t
 sched_clutch_choose_thread(
 	processor_t      processor,
 	int              priority,
 	__unused ast_t            reason)
 {
+	run_queue_t bound_runq = sched_clutch_bound_runq(processor);
+
+	if (hakios_clutch_cpu7_exclusive(processor)) {
+		if (bound_runq->count > 0 && bound_runq->highq >= priority) {
+			return run_queue_dequeue(bound_runq, SCHED_HEADQ);
+		}
+		return THREAD_NULL;
+	}
+
 	int clutch_pri = sched_clutch_root_priority(sched_clutch_processor_root_clutch(processor));
 	uint32_t clutch_count = sched_clutch_root_count(sched_clutch_processor_root_clutch(processor));
-	run_queue_t bound_runq = sched_clutch_bound_runq(processor);
 	boolean_t choose_from_boundq = false;
 
 	if (bound_runq->highq < priority &&
@@ -2957,6 +2975,9 @@ sched_clutch_processor_enqueue(
 static boolean_t
 sched_clutch_processor_queue_empty(processor_t processor)
 {
+	if (hakios_clutch_cpu7_exclusive(processor)) {
+		return sched_clutch_bound_runq(processor)->count == 0;
+	}
 	return sched_clutch_root_count(sched_clutch_processor_root_clutch(processor)) == 0 &&
 	       sched_clutch_bound_runq(processor)->count == 0;
 }
@@ -2972,9 +2993,26 @@ sched_clutch_processor_csw_check(processor_t processor)
 	}
 
 	run_queue_t bound_runq = sched_clutch_bound_runq(processor);
-	int clutch_pri = sched_clutch_root_priority(sched_clutch_processor_root_clutch(processor));
 
 	assert(processor->active_thread != NULL);
+
+	if (hakios_clutch_cpu7_exclusive(processor)) {
+		pri = bound_runq->highq;
+		if (processor->first_timeslice) {
+			has_higher = (pri > processor->current_pri);
+		} else {
+			has_higher = (pri >= processor->current_pri);
+		}
+		if (has_higher) {
+			if (bound_runq->urgency > 0) {
+				return AST_PREEMPT | AST_URGENT;
+			}
+			return AST_PREEMPT;
+		}
+		return AST_NONE;
+	}
+
+	int clutch_pri = sched_clutch_root_priority(sched_clutch_processor_root_clutch(processor));
 
 	pri = MAX(clutch_pri, bound_runq->highq);
 
@@ -3006,7 +3044,9 @@ sched_clutch_processor_queue_has_priority(processor_t    processor,
 {
 	run_queue_t bound_runq = sched_clutch_bound_runq(processor);
 
-	int qpri = MAX(sched_clutch_root_priority(sched_clutch_processor_root_clutch(processor)), bound_runq->highq);
+	int qpri = hakios_clutch_cpu7_exclusive(processor)
+	    ? bound_runq->highq
+	    : MAX(sched_clutch_root_priority(sched_clutch_processor_root_clutch(processor)), bound_runq->highq);
 
 	if (gte) {
 		return qpri >= priority;
@@ -3204,6 +3244,10 @@ extern int sched_allow_rt_smt;
 static bool
 sched_clutch_thread_avoid_processor(processor_t processor, thread_t thread)
 {
+	if (hakios_clutch_cpu7_exclusive(processor)) {
+		return (thread->state & TH_IDLE) == 0 && thread->bound_processor != processor;
+	}
+
 	if (processor->processor_primary != processor && !sched_slow_secondaries) {
 		/*
 		 * This is a secondary SMT processor.  If the primary is running
