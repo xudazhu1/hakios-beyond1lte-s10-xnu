@@ -350,10 +350,46 @@ uint64_t    perfcontrol_failsafe_starvation_threshold;
 extern char *proc_name_address(struct proc *p);
 #endif /* __arm64__ */
 
-/* (gl1361) Generic foreground App main-thread exclusive CPU 7 scheduler state.
+/* (gl1362) Generic foreground App main-thread exclusive CPU 7 scheduler state.
+ * 8-slot MRU stack prevents transient foreground tasks (e.g. spawned helpers/extensions)
+ * from clearing the real foreground App when they transition back to background.
  * Pointers are only ever compared for equality (never dereferenced after store). */
+#define HAKIOS_FG_CPU7_MAX_SLOTS 8
+struct hakios_fg_cpu7_slot {
+	task_t   task;
+	thread_t thread;
+};
+static struct hakios_fg_cpu7_slot g_hakios_fg_cpu7_slots[HAKIOS_FG_CPU7_MAX_SLOTS];
+static int      g_hakios_fg_cpu7_slot_cnt = 0;
+static uint32_t g_hakios_fg_cpu7_spin = 0;
 static task_t   g_hakios_fg_cpu7_task = TASK_NULL;
 static thread_t g_hakios_fg_cpu7_thread = THREAD_NULL;
+
+static inline void
+hakios_fg_cpu7_spin_lock(void)
+{
+	while (os_atomic_xchg(&g_hakios_fg_cpu7_spin, 1, acquire) != 0) {
+		cpu_pause();
+	}
+}
+
+static inline void
+hakios_fg_cpu7_spin_unlock(void)
+{
+	os_atomic_store(&g_hakios_fg_cpu7_spin, 0, release);
+}
+
+static inline void
+hakios_fg_cpu7_publish_locked(void)
+{
+	if (g_hakios_fg_cpu7_slot_cnt > 0) {
+		os_atomic_store(&g_hakios_fg_cpu7_task, g_hakios_fg_cpu7_slots[0].task, release);
+		os_atomic_store(&g_hakios_fg_cpu7_thread, g_hakios_fg_cpu7_slots[0].thread, release);
+	} else {
+		os_atomic_store(&g_hakios_fg_cpu7_thread, THREAD_NULL, release);
+		os_atomic_store(&g_hakios_fg_cpu7_task, TASK_NULL, release);
+	}
+}
 
 static inline bool
 hakios_fg_cpu7_task_excluded(task_t task)
@@ -370,11 +406,13 @@ hakios_fg_cpu7_task_excluded(task_t task)
 	if (nm == NULL || nm[0] == '\0') {
 		return true;
 	}
-	/* Keep backboardd (RT compositor on CPU 6), launchd, and WindowServer off exclusive CPU 7. */
+	/* Keep system daemons, SpringBoard (home screen), and WebKit helper processes off exclusive CPU 7. */
 	if (strcmp(nm, "backboardd") == 0 ||
 	    strcmp(nm, "launchd") == 0 ||
 	    strcmp(nm, "launchd.darwin") == 0 ||
-	    strcmp(nm, "WindowServer") == 0) {
+	    strcmp(nm, "WindowServer") == 0 ||
+	    strcmp(nm, "SpringBoard") == 0 ||
+	    strncmp(nm, "com.apple.WebKit", 16) == 0) {
 		return true;
 	}
 	return false;
@@ -397,14 +435,76 @@ hakios_fg_cpu7_set_task(task_t task, bool entering_fg)
 		thread_t main_th = (task->thread_count > 0)
 		    ? (thread_t)(void *)queue_first(&task->threads)
 		    : THREAD_NULL;
-		os_atomic_store(&g_hakios_fg_cpu7_task, task, relaxed);
-		os_atomic_store(&g_hakios_fg_cpu7_thread, main_th, relaxed);
+		spl_t s = splsched();
+		hakios_fg_cpu7_spin_lock();
+		/* Remove existing entry for this task if present. */
+		for (int i = 0; i < g_hakios_fg_cpu7_slot_cnt; i++) {
+			if (g_hakios_fg_cpu7_slots[i].task == task) {
+				for (int j = i; j + 1 < g_hakios_fg_cpu7_slot_cnt; j++) {
+					g_hakios_fg_cpu7_slots[j] = g_hakios_fg_cpu7_slots[j + 1];
+				}
+				g_hakios_fg_cpu7_slot_cnt--;
+				break;
+			}
+		}
+		/* Push to slot 0 (MRU). */
+		int move = (g_hakios_fg_cpu7_slot_cnt < HAKIOS_FG_CPU7_MAX_SLOTS)
+		    ? g_hakios_fg_cpu7_slot_cnt
+		    : (HAKIOS_FG_CPU7_MAX_SLOTS - 1);
+		for (int i = move; i > 0; i--) {
+			g_hakios_fg_cpu7_slots[i] = g_hakios_fg_cpu7_slots[i - 1];
+		}
+		g_hakios_fg_cpu7_slots[0].task = task;
+		g_hakios_fg_cpu7_slots[0].thread = main_th;
+		if (g_hakios_fg_cpu7_slot_cnt < HAKIOS_FG_CPU7_MAX_SLOTS) {
+			g_hakios_fg_cpu7_slot_cnt++;
+		}
+		hakios_fg_cpu7_publish_locked();
+		hakios_fg_cpu7_spin_unlock();
+		splx(s);
 	} else {
-		if (os_atomic_load(&g_hakios_fg_cpu7_task, relaxed) == task) {
-			os_atomic_store(&g_hakios_fg_cpu7_thread, THREAD_NULL, relaxed);
-			os_atomic_store(&g_hakios_fg_cpu7_task, TASK_NULL, relaxed);
+		spl_t s = splsched();
+		hakios_fg_cpu7_spin_lock();
+		bool changed = false;
+		for (int i = 0; i < g_hakios_fg_cpu7_slot_cnt; i++) {
+			if (g_hakios_fg_cpu7_slots[i].task == task) {
+				for (int j = i; j + 1 < g_hakios_fg_cpu7_slot_cnt; j++) {
+					g_hakios_fg_cpu7_slots[j] = g_hakios_fg_cpu7_slots[j + 1];
+				}
+				g_hakios_fg_cpu7_slot_cnt--;
+				changed = true;
+				break;
+			}
+		}
+		if (changed) {
+			hakios_fg_cpu7_publish_locked();
+		}
+		hakios_fg_cpu7_spin_unlock();
+		splx(s);
+	}
+}
+
+static void
+hakios_fg_cpu7_drop_thread(thread_t th)
+{
+	spl_t s = splsched();
+	hakios_fg_cpu7_spin_lock();
+	bool changed = false;
+	for (int i = 0; i < g_hakios_fg_cpu7_slot_cnt; i++) {
+		if (g_hakios_fg_cpu7_slots[i].thread == th) {
+			for (int j = i; j + 1 < g_hakios_fg_cpu7_slot_cnt; j++) {
+				g_hakios_fg_cpu7_slots[j] = g_hakios_fg_cpu7_slots[j + 1];
+			}
+			g_hakios_fg_cpu7_slot_cnt--;
+			changed = true;
+			break;
 		}
 	}
+	if (changed) {
+		hakios_fg_cpu7_publish_locked();
+	}
+	hakios_fg_cpu7_spin_unlock();
+	splx(s);
 }
 
 bool hakios_fg_cpu7_active(void);
@@ -424,8 +524,7 @@ hakios_is_fg_cpu7_thread(thread_t th)
 	if (target != THREAD_NULL) {
 		if (th == target) {
 			if ((th->state & (TH_TERMINATE | TH_TERMINATE2)) != 0) {
-				os_atomic_store(&g_hakios_fg_cpu7_thread, THREAD_NULL, relaxed);
-				os_atomic_store(&g_hakios_fg_cpu7_task, TASK_NULL, relaxed);
+				hakios_fg_cpu7_drop_thread(th);
 				return false;
 			}
 			return true;
@@ -437,7 +536,14 @@ hakios_is_fg_cpu7_thread(thread_t th)
 	    target_task->thread_count > 0 &&
 	    th == (thread_t)(void *)queue_first(&target_task->threads) &&
 	    (th->state & (TH_TERMINATE | TH_TERMINATE2)) == 0) {
-		os_atomic_store(&g_hakios_fg_cpu7_thread, th, relaxed);
+		spl_t s = splsched();
+		hakios_fg_cpu7_spin_lock();
+		if (g_hakios_fg_cpu7_slot_cnt > 0 && g_hakios_fg_cpu7_slots[0].task == target_task) {
+			g_hakios_fg_cpu7_slots[0].thread = th;
+			hakios_fg_cpu7_publish_locked();
+		}
+		hakios_fg_cpu7_spin_unlock();
+		splx(s);
 		return true;
 	}
 	return false;
