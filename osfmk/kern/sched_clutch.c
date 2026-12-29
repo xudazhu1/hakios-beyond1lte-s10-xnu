@@ -2927,19 +2927,6 @@ sched_clutch_choose_thread(
 
 	thread_t thread = THREAD_NULL;
 	if (choose_from_boundq == false) {
-		/*
-		 * (gl1344) Under sched_slow_secondaries, do not let a slow secondary (little) core
-		 * steal a foreground thread (pri > BASEPRI_UTILITY) from the shared runq when any
-		 * primary (big/mid) core is idle or already dispatching.
-		 */
-		if (sched_slow_secondaries && processor->processor_primary != processor &&
-		    clutch_pri > BASEPRI_UTILITY) {
-			processor_set_t pset = processor->processor_set;
-			if (((pset->cpu_state_map[PROCESSOR_IDLE] | pset->cpu_state_map[PROCESSOR_DISPATCHING]) &
-			    pset->primary_map & pset->recommended_bitmask) != 0) {
-				return THREAD_NULL;
-			}
-		}
 		sched_clutch_root_t pset_clutch_root = sched_clutch_processor_root_clutch(processor);
 		thread = sched_clutch_thread_highest_remove(pset_clutch_root);
 	} else {
@@ -3587,19 +3574,6 @@ sched_edge_choose_thread(
 
 	thread_t thread = THREAD_NULL;
 	if (choose_from_boundq == false) {
-		/*
-		 * (gl1344) Under sched_slow_secondaries, do not let a slow secondary (little) core
-		 * steal a foreground thread (pri > BASEPRI_UTILITY) from the shared runq when any
-		 * primary (big/mid) core is idle or already dispatching.
-		 */
-		if (sched_slow_secondaries && processor->processor_primary != processor &&
-		    clutch_pri > BASEPRI_UTILITY) {
-			processor_set_t pset = processor->processor_set;
-			if (((pset->cpu_state_map[PROCESSOR_IDLE] | pset->cpu_state_map[PROCESSOR_DISPATCHING]) &
-			    pset->primary_map & pset->recommended_bitmask) != 0) {
-				return THREAD_NULL;
-			}
-		}
 		sched_clutch_root_t pset_clutch_root = sched_clutch_processor_root_clutch(processor);
 		thread = sched_clutch_thread_highest_remove(pset_clutch_root);
 	} else {
