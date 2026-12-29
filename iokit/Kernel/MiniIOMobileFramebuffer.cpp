@@ -58,6 +58,7 @@ extern "C" bool hakios_vgpu3d_host_owns(uint32_t sid);
 extern "C" void hakios_tl(const char * format, ...) __printflike(1, 2);
 extern "C" void scion_splash_end(void);    /* the boot screen (splash=1) is over with the first frame */
 extern "C" void hakios_display_power(int on);   /* GenericARMPE.cpp (patch 1517) */
+extern "C" int hakios_task_cur_cpu(task_t task); /* osfmk/kern/sched_prim.c (gl1345) */
 
 /*
  * (hakios) bsd/dev/hakios.battery.c's kern.hakios.fps_visible calls this when the display goes dark, to wipe the
@@ -87,7 +88,7 @@ hakios_fps_overlay_erase(void)
 #define FPS_OSD_LINE_H  (7 * FPS_OSD_SCALE + 8)
 #define FPS_OSD_X       8
 #define FPS_OSD_Y       (8 + 2 * FPS_OSD_LINE_H)
-#define FPS_OSD_COLS    18
+#define FPS_OSD_COLS    22
 #define FPS_OSD_BOX_W   (FPS_OSD_COLS * FPS_OSD_STEP + 4)
 #define FPS_OSD_BOX_H   (7 * FPS_OSD_SCALE + 4)
 #define FPS_OSD_LINES   4
@@ -231,6 +232,7 @@ cpuOsdUpdate(uint64_t now)
 	struct {
 		uint64_t delta;
 		char name[MAXCOMLEN + 1];
+		int cpu;
 	} top[2];
 	char total[16] = "", top1[32] = "", top2[32] = "";
 	uint64_t span, all = 0;
@@ -285,9 +287,11 @@ cpuOsdUpdate(uint64_t now)
 		if (delta > top[0].delta) {
 			top[1] = top[0];
 			top[0].delta = delta;
+			top[0].cpu = hakios_task_cur_cpu(task);
 			snprintf(top[0].name, sizeof(top[0].name), "%.12s", p->p_comm);
 		} else if (delta > top[1].delta) {
 			top[1].delta = delta;
+			top[1].cpu = hakios_task_cur_cpu(task);
 			snprintf(top[1].name, sizeof(top[1].name), "%.12s", p->p_comm);
 		}
 	}
@@ -308,14 +312,22 @@ cpuOsdUpdate(uint64_t now)
 			if (pct > 999) {
 				pct = 999;
 			}
-			snprintf(top1, sizeof(top1), "%s %llu%%", top[0].name, (unsigned long long) pct);
+			if (top[0].cpu >= 0) {
+				snprintf(top1, sizeof(top1), "%s %llu%% c%d", top[0].name, (unsigned long long) pct, top[0].cpu);
+			} else {
+				snprintf(top1, sizeof(top1), "%s %llu%%", top[0].name, (unsigned long long) pct);
+			}
 		}
 		if (top[1].delta != 0) {
 			pct = (top[1].delta * 100 + span / 2) / span;
 			if (pct > 999) {
 				pct = 999;
 			}
-			snprintf(top2, sizeof(top2), "%s %llu%%", top[1].name, (unsigned long long) pct);
+			if (top[1].cpu >= 0) {
+				snprintf(top2, sizeof(top2), "%s %llu%% c%d", top[1].name, (unsigned long long) pct, top[1].cpu);
+			} else {
+				snprintf(top2, sizeof(top2), "%s %llu%%", top[1].name, (unsigned long long) pct);
+			}
 		}
 		if (strcmp(total, cpuOsdTotal) != 0) {
 			snprintf(cpuOsdTotal, sizeof(cpuOsdTotal), "%s", total);

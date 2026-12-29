@@ -516,6 +516,35 @@ hakios_bili_sched_take(uint64_t *u64, uint32_t *u32, uint64_t *hint_us)
 	return 1;
 }
 
+/* (gl1345) Return current or last CPU core (0..7) for a task's active/main thread, or -1. Lock-free for OSD. */
+int hakios_task_cur_cpu(task_t task);
+int
+hakios_task_cur_cpu(task_t task)
+{
+	if (task == TASK_NULL) {
+		return -1;
+	}
+	for (int cpu = (int)processor_count - 1; cpu >= 0; cpu--) {
+		processor_t p = processor_array[cpu];
+		if (p != PROCESSOR_NULL && p->state == PROCESSOR_RUNNING) {
+			thread_t th = p->active_thread;
+			if (th != THREAD_NULL && (th->state & TH_IDLE) == 0 && get_threadtask(th) == task) {
+				return cpu;
+			}
+		}
+	}
+	if (task->thread_count > 0) {
+		thread_t main_th = (thread_t)(void *)queue_first(&task->threads);
+		if (main_th != THREAD_NULL) {
+			processor_t lp = main_th->last_processor;
+			if (lp != PROCESSOR_NULL) {
+				return lp->cpu_id;
+			}
+		}
+	}
+	return -1;
+}
+
 uint64_t        sched_one_second_interval;
 boolean_t       allow_direct_handoff = TRUE;
 
