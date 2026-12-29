@@ -363,6 +363,12 @@ static struct {
 	uint8_t  on_cpu;
 	uint8_t  on_max_cpu;
 	uint8_t  active;
+	uint32_t off_next_tag;
+	char     off_next_nm[16];
+	uint32_t slow_off_next_tag;
+	char     slow_off_next_nm[16];
+	uint32_t slow_on_prev_tag;
+	char     slow_on_prev_nm[16];
 	uint32_t cpu_mask;
 	uint32_t on_slow_n;
 	uint32_t off_slow_n;
@@ -419,6 +425,43 @@ hakios_is_bili_main_thread(thread_t th)
 }
 
 static inline void
+hakios_capture_thread_who(thread_t th, char dst[16], uint32_t *tag_out)
+{
+	uint32_t pri = (uint32_t)(th->sched_pri & 0xff);
+	uint32_t flg = 0;
+	const char *src = "?";
+	if ((th->state & TH_IDLE) != 0) {
+		flg |= 1u;
+		src = "idle";
+	} else {
+		task_t t = get_threadtask(th);
+		if (t == kernel_task) {
+			flg |= 4u;
+			src = "kernel";
+		} else if (t != TASK_NULL) {
+			void *bsd = get_bsdtask_info(t);
+			if (bsd != NULL) {
+#if __arm64__
+				const char *nm = proc_name_address(bsd);
+				if (nm != NULL && nm[0] != '\0') {
+					src = nm;
+				}
+#endif
+			}
+		}
+	}
+	if (th->bound_processor != PROCESSOR_NULL) {
+		flg |= 2u;
+	}
+	int i = 0;
+	for (; i < 15 && src[i] != '\0'; i++) {
+		dst[i] = src[i];
+	}
+	dst[i] = '\0';
+	*tag_out = (pri << 8) | flg;
+}
+
+static inline void
 hakios_bili_diag_switch(thread_t self, thread_t next, uint64_t ctime)
 {
 	if (self == next) {
@@ -452,6 +495,7 @@ hakios_bili_diag_switch(thread_t self, thread_t next, uint64_t ctime)
 		g_hakios_bili_diag.off_hint = (uint8_t)self->block_hint;
 		g_hakios_bili_diag.off_cont = (uint64_t)VM_KERNEL_UNSLIDE(self->continuation);
 		g_hakios_bili_diag.off_ev = (uint64_t)VM_KERNEL_UNSLIDE(self->wait_event);
+		hakios_capture_thread_who(next, g_hakios_bili_diag.off_next_nm, &g_hakios_bili_diag.off_next_tag);
 		g_hakios_bili_diag.active = 1;
 	}
 	if (hakios_is_bili_main_thread(next)) {
@@ -490,6 +534,11 @@ hakios_bili_diag_switch(thread_t self, thread_t next, uint64_t ctime)
 					g_hakios_bili_diag.slow_state = g_hakios_bili_diag.off_state;
 					g_hakios_bili_diag.slow_cont = g_hakios_bili_diag.off_cont;
 					g_hakios_bili_diag.slow_ev = g_hakios_bili_diag.off_ev;
+					g_hakios_bili_diag.slow_off_next_tag = g_hakios_bili_diag.off_next_tag;
+					for (int k = 0; k < 16; k++) {
+						g_hakios_bili_diag.slow_off_next_nm[k] = g_hakios_bili_diag.off_next_nm[k];
+					}
+					hakios_capture_thread_who(self, g_hakios_bili_diag.slow_on_prev_nm, &g_hakios_bili_diag.slow_on_prev_tag);
 				}
 			}
 		}
@@ -637,6 +686,22 @@ hakios_bili_sched_take(uint64_t *u64, uint32_t *u32, uint64_t *hint_us)
 	g_hakios_bili_diag.samp_user = 0;
 	g_hakios_bili_diag.samp_kern = 0;
 	return 1;
+}
+
+void hakios_bili_slow_who(char off_nm[16], uint32_t *off_tag, char on_nm[16], uint32_t *on_tag);
+void
+hakios_bili_slow_who(char off_nm[16], uint32_t *off_tag, char on_nm[16], uint32_t *on_tag)
+{
+	for (int k = 0; k < 16; k++) {
+		off_nm[k] = g_hakios_bili_diag.slow_off_next_nm[k];
+		on_nm[k] = g_hakios_bili_diag.slow_on_prev_nm[k];
+		g_hakios_bili_diag.slow_off_next_nm[k] = '\0';
+		g_hakios_bili_diag.slow_on_prev_nm[k] = '\0';
+	}
+	*off_tag = g_hakios_bili_diag.slow_off_next_tag;
+	*on_tag = g_hakios_bili_diag.slow_on_prev_tag;
+	g_hakios_bili_diag.slow_off_next_tag = 0;
+	g_hakios_bili_diag.slow_on_prev_tag = 0;
 }
 
 /* (gl1345/gl1351) Return current or last CPU core (0..7) for a task's main thread first, else active thread, or -1. */
