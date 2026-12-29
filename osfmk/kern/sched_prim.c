@@ -5311,7 +5311,8 @@ no_available_cpus:
 		/* there shouldn't be a pending AST if the processor is idle */
 		assert((idle_primary_map & pset->pending_AST_URGENT_cpu_mask) == 0);
 
-		int cpuid = lsb_first(idle_primary_map);
+		/* (gl1334) Under sched_slow_secondaries, pick highest-numbered idle primary (M4 big cores 7/6 before A75 mid 5/4). */
+		int cpuid = sched_slow_secondaries ? bit_first(idle_primary_map) : lsb_first(idle_primary_map);
 		if (cpuid >= 0) {
 			processor = processor_array[cpuid];
 			return processor;
@@ -8373,7 +8374,8 @@ try_again:
 		primary_map = bit_ror64(primary_map, 1);
 	}
 
-	int rotid = lsb_first(primary_map);
+	/* (gl1334) Under sched_slow_secondaries, pick highest-numbered primary (M4 big cores 7/6 before A75 mid 5/4). */
+	int rotid = sched_slow_secondaries ? bit_first(primary_map) : lsb_first(primary_map);
 	if (rotid >= 0) {
 		int cpuid = avoid_cpu0 ? ((rotid + 1) & 63) : rotid;
 
