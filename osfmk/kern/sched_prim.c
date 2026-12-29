@@ -392,7 +392,8 @@ static struct {
 	uint32_t ucnt[HAKIOS_BILI_PC_SLOTS];
 } g_hakios_bili_diag;
 
-static inline bool
+bool hakios_is_bili_main_thread(thread_t th);
+bool
 hakios_is_bili_main_thread(thread_t th)
 {
 	if (th == THREAD_NULL || (th->state & TH_IDLE) != 0) {
@@ -3189,6 +3190,25 @@ send_followup_ipi_before_idle:
 			goto idle;
 		}
 
+		/*
+		 * (gl1350) If CPU 0..5 deferred bili-universal main thread on pset_runq,
+		 * wake an idle M4 big core (CPU 6/7) to run it immediately.
+		 */
+		if (sched_slow_secondaries && processor->cpu_id < 6 &&
+		    !SCHED(processor_queue_empty)(processor)) {
+			uint64_t m4_idle = (pset->cpu_state_map[PROCESSOR_IDLE] &
+			    0xc0ULL & pset->recommended_bitmask);
+			if (m4_idle != 0) {
+				processor_t big_p = processor_array[bit_first(m4_idle)];
+				sched_ipi_type_t wake_ipi = sched_ipi_action(big_p, NULL, SCHED_IPI_EVENT_PREEMPT);
+				if (wake_ipi != SCHED_IPI_NONE) {
+					pset_unlock(pset);
+					sched_ipi_perform(big_p, wake_ipi);
+					pset_lock(pset);
+				}
+			}
+		}
+
 		if (SCHED(steal_thread_enabled)(pset) && (processor->processor_primary == processor)) {
 			/*
 			 * No runnable threads, attempt to steal
@@ -5452,6 +5472,13 @@ choose_processor(
 					processor = PROCESSOR_NULL;
 					break;
 				}
+				/* (gl1350) Keep bili-universal main thread off CPU 0..5 idle fast-track. */
+				if (sched_slow_secondaries && processor->cpu_id < 6 &&
+				    hakios_is_bili_main_thread(thread) &&
+				    (pset->recommended_bitmask & 0xc0ULL) != 0) {
+					processor = PROCESSOR_NULL;
+					break;
+				}
 				if ((thread->sched_pri < BASEPRI_RTQUEUES) || processor_is_fast_track_candidate_for_realtime_thread(pset, processor)) {
 					return processor;
 				}
@@ -5602,6 +5629,34 @@ no_available_cpus:
 
 	/* No realtime threads from this point on */
 	assert(thread->sched_pri < BASEPRI_RTQUEUES);
+
+	/*
+	 * (gl1350) Pin bili-universal main thread to M4 big cores (CPU 6/7) whenever online.
+	 * Pick an idle M4 first (CPU 7 then 6), otherwise preempt the lower-priority M4.
+	 */
+	if (sched_slow_secondaries && hakios_is_bili_main_thread(thread)) {
+		uint64_t m4_mask = (0xc0ULL & pset->recommended_bitmask);
+		if (m4_mask != 0) {
+			uint64_t m4_idle = (pset->cpu_state_map[PROCESSOR_IDLE] & m4_mask);
+			if (m4_idle != 0) {
+				return processor_array[bit_first(m4_idle)];
+			}
+			processor_t best_m4 = PROCESSOR_NULL;
+			integer_t best_pri = MAXPRI + 1;
+			for (int m4id = bit_first(m4_mask); m4id >= 0; ) {
+				processor_t mp = processor_array[m4id];
+				if (mp != PROCESSOR_NULL && mp->current_pri < best_pri) {
+					best_pri = mp->current_pri;
+					best_m4 = mp;
+				}
+				m4_mask &= ~(1ULL << m4id);
+				m4id = m4_mask ? bit_first(m4_mask) : -1;
+			}
+			if (best_m4 != PROCESSOR_NULL) {
+				return best_m4;
+			}
+		}
+	}
 
 	do {
 		/*
@@ -6503,6 +6558,7 @@ thread_prepare_for_handoff(thread_t thread, thread_handoff_option_t option)
 		 */
 		if ((thread->bound_processor == PROCESSOR_NULL || thread->bound_processor == processor)
 		    && (!thread_no_smt(thread))
+		    && (!sched_slow_secondaries || processor->cpu_id >= 6 || !hakios_is_bili_main_thread(thread))
 #if __AMP__
 		    && ((thread->th_bound_cluster_id == THREAD_BOUND_CLUSTER_NONE) ||
 		    processor->processor_set->pset_id == thread->th_bound_cluster_id)
@@ -6514,7 +6570,10 @@ thread_prepare_for_handoff(thread_t thread, thread_handoff_option_t option)
 		}
 		thread_unlock(thread);
 	} else {
-		pulled_thread = thread_run_queue_remove_for_handoff(thread);
+		/* (gl1350) Do not direct-handoff bili-universal main thread onto CPU 0..5. */
+		if (!sched_slow_secondaries || current_processor()->cpu_id >= 6 || !hakios_is_bili_main_thread(thread)) {
+			pulled_thread = thread_run_queue_remove_for_handoff(thread);
+		}
 	}
 
 	return pulled_thread;

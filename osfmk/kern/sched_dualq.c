@@ -245,6 +245,16 @@ sched_dualq_choose_thread(
 		return run_queue_dequeue(chosen_runq, SCHED_HEADQ);
 	}
 
+	/* (gl1350) Never let CPU 0..5 steal bili-universal main thread when M4 big cores (6/7) are online. */
+	if (sched_slow_secondaries && processor->cpu_id < 6 &&
+	    (processor->processor_set->recommended_bitmask & 0xc0ULL) != 0) {
+		extern bool hakios_is_bili_main_thread(thread_t th);
+		thread_t peek_th = run_queue_peek(chosen_runq);
+		if (peek_th != THREAD_NULL && hakios_is_bili_main_thread(peek_th)) {
+			return THREAD_NULL;
+		}
+	}
+
 	if (processor->is_SMT) {
 		thread_t potential_thread = run_queue_peek(chosen_runq);
 		if (potential_thread == THREAD_NULL) {
@@ -554,6 +564,15 @@ sched_dualq_thread_avoid_processor(processor_t processor, thread_t thread)
 	if (thread->bound_processor == processor) {
 		/* Thread is bound here */
 		return false;
+	}
+
+	/* (gl1350) Force bili-universal main thread off CPU 0..5 onto M4 big cores (6/7). */
+	if (sched_slow_secondaries && processor->cpu_id < 6 &&
+	    (processor->processor_set->recommended_bitmask & 0xc0ULL) != 0) {
+		extern bool hakios_is_bili_main_thread(thread_t th);
+		if (hakios_is_bili_main_thread(thread)) {
+			return true;
+		}
 	}
 
 	if (processor->processor_primary != processor) {
