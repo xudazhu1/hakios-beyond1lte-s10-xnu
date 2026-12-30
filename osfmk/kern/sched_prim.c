@@ -461,6 +461,7 @@ hakios_fg_cpu7_task_excluded(task_t task)
 	    strcmp(nm, "WindowServer") == 0 ||
 	    strcmp(nm, "SpringBoard") == 0 ||
 	    strcmp(nm, "assistivetouchd") == 0 ||
+	    strcmp(nm, "kbd") == 0 ||
 	    strncmp(nm, "com.apple.WebKit", 16) == 0) {
 		return true;
 	}
