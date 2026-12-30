@@ -59,6 +59,8 @@ extern "C" void hakios_tl(const char * format, ...) __printflike(1, 2);
 extern "C" void scion_splash_end(void);    /* the boot screen (splash=1) is over with the first frame */
 extern "C" void hakios_display_power(int on);   /* GenericARMPE.cpp (patch 1517) */
 extern "C" int hakios_task_cur_cpu(task_t task); /* osfmk/kern/sched_prim.c (gl1345) */
+extern "C" void hakios_fg_cpu7_cur_info(char *name_out, size_t n, int *cpu_out); /* osfmk/kern/sched_prim.c (gl1365) */
+extern "C" void hakios_set_fb_rt_thread(thread_t th); /* osfmk/kern/sched_prim.c (gl1365) */
 
 /*
  * (hakios) bsd/dev/hakios.battery.c's kern.hakios.fps_visible calls this when the display goes dark, to wipe the
@@ -2560,11 +2562,17 @@ IOMobileFramebuffer::present(const uint8_t * swap)
 	uint64_t runtime = thread_get_runtime_self();
 	int cpu = cpu_number();
 
+	uint64_t used_rt = 0;
+	uint64_t prev_swap = 0;
+	uint32_t snap_held = 0;
+
 	IOLockLock(fSwapLock);
+	prev_swap = fSwapTime;
 	/* fps_log: the render thread's processor time since its swap before (a pause of a second or more is not a frame's) */
 	if (me == fCpuThread && fCpuLast != 0 && runtime >= fCpuLast && now - fSwapTime < pause) {
 		uint64_t used = runtime - fCpuLast;
 
+		used_rt = used;
 		fFpsCpu += used;
 		fFpsCpuMax = used > fFpsCpuMax ? used : fFpsCpuMax;
 		fFpsCpuFrames++;
@@ -2574,8 +2582,9 @@ IOMobileFramebuffer::present(const uint8_t * swap)
 	fFpsCpuMask |= cpu >= 0 && cpu < 32 ? 1u << cpu : 0;
 	fStatSwapsLate += fSwapTime != 0 && now - fSwapTime > period && now - fSwapTime < pause;
 	fSwapTime = now;
-	fStatHeld += fSwapsWaiting >= swapQueue();
-	fFpsHeld += fSwapsWaiting >= swapQueue();
+	snap_held = fSwapsWaiting >= swapQueue() ? 1u : 0u;
+	fStatHeld += snap_held;
+	fFpsHeld += snap_held;
 	fFpsPresents++;
 	while (fSwapsWaiting >= swapQueue()) {
 		if (IOLockSleepDeadline(fSwapLock, &fSwapsWaiting, deadline, THREAD_UNINT) == THREAD_TIMED_OUT &&
@@ -2618,6 +2627,26 @@ IOMobileFramebuffer::present(const uint8_t * swap)
 		}
 	}
 	IOLockUnlock(fSwapLock);
+	/* (gl1365 diagnostic) Log slow frames during app-open / home animations. */
+	{
+		uint64_t gap_us = (prev_swap != 0 && now > prev_swap && now - prev_swap < pause) ? micros(now - prev_swap) : 0;
+		uint64_t rt_us = used_rt ? micros(used_rt) : 0;
+		if (rt_us >= 10000 || (gap_us >= 24000 && gap_us < 250000)) {
+			char fg_nm[24];
+			int fg_cpu = -1;
+			hakios_fg_cpu7_cur_info(fg_nm, sizeof(fg_nm), &fg_cpu);
+			uint64_t wait_us = (gap_us > rt_us) ? (gap_us - rt_us) : 0;
+			char dline[180];
+			snprintf(dline, sizeof(dline),
+			    "anim_slow: gap=%llu.%llums rt_cpu=%llu.%llums non_rt=%llu.%llums fb_cpu=c%d fg=%s(c%d) held=%u\n",
+			    gap_us / 1000, (gap_us / 100) % 10,
+			    rt_us / 1000, (rt_us / 100) % 10,
+			    wait_us / 1000, (wait_us / 100) % 10,
+			    cpu, fg_nm, fg_cpu, snap_held);
+			loader_log_line(dline);
+			IOLog("%s", dline);
+		}
+	}
 }
 
 /*
@@ -2672,6 +2701,7 @@ IOMobileFramebuffer::renderThread(void)
 	rt.constraint = (uint32_t) period;
 	rt.preemptible = TRUE;
 	(void) thread_policy_set(thread, THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t) &rt, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+	hakios_set_fb_rt_thread(thread);
 }
 
 /* SwapWait: swap `id` is on the panel (or never will be): whoever waits for it, or for one before it, goes on */

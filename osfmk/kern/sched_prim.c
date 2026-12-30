@@ -358,12 +358,60 @@ extern char *proc_name_address(struct proc *p);
 struct hakios_fg_cpu7_slot {
 	task_t   task;
 	thread_t thread;
+	char     name[24];
 };
 static struct hakios_fg_cpu7_slot g_hakios_fg_cpu7_slots[HAKIOS_FG_CPU7_MAX_SLOTS];
 static int      g_hakios_fg_cpu7_slot_cnt = 0;
 static uint32_t g_hakios_fg_cpu7_spin = 0;
 static task_t   g_hakios_fg_cpu7_task = TASK_NULL;
 static thread_t g_hakios_fg_cpu7_thread = THREAD_NULL;
+static thread_t g_hakios_fb_rt_thread = THREAD_NULL;
+
+void hakios_set_fb_rt_thread(thread_t th);
+void
+hakios_set_fb_rt_thread(thread_t th)
+{
+	os_atomic_store(&g_hakios_fb_rt_thread, th, release);
+}
+
+static inline bool
+hakios_is_fb_rt_thread(thread_t th)
+{
+	thread_t fb = os_atomic_load(&g_hakios_fb_rt_thread, relaxed);
+	return fb != THREAD_NULL && th == fb;
+}
+
+void hakios_fg_cpu7_cur_info(char *name_out, size_t n, int *cpu_out);
+void
+hakios_fg_cpu7_cur_info(char *name_out, size_t n, int *cpu_out)
+{
+	if (name_out != NULL && n > 0) {
+		name_out[0] = '-';
+		if (n > 1) {
+			name_out[1] = '\0';
+		}
+	}
+	if (cpu_out != NULL) {
+		*cpu_out = -1;
+	}
+	spl_t s = splsched();
+	while (os_atomic_xchg(&g_hakios_fg_cpu7_spin, 1, acquire) != 0) {
+		cpu_pause();
+	}
+	if (g_hakios_fg_cpu7_slot_cnt > 0) {
+		if (name_out != NULL && n > 0) {
+			strlcpy(name_out, g_hakios_fg_cpu7_slots[0].name, n);
+		}
+		if (cpu_out != NULL && g_hakios_fg_cpu7_slots[0].thread != THREAD_NULL) {
+			processor_t lp = g_hakios_fg_cpu7_slots[0].thread->last_processor;
+			if (lp != PROCESSOR_NULL) {
+				*cpu_out = lp->cpu_id;
+			}
+		}
+	}
+	os_atomic_store(&g_hakios_fg_cpu7_spin, 0, release);
+	splx(s);
+}
 
 static inline void
 hakios_fg_cpu7_spin_lock(void)
@@ -406,12 +454,13 @@ hakios_fg_cpu7_task_excluded(task_t task)
 	if (nm == NULL || nm[0] == '\0') {
 		return true;
 	}
-	/* Keep system daemons, SpringBoard (home screen), and WebKit helper processes off exclusive CPU 7. */
+	/* Keep system daemons, SpringBoard (home screen), AssistiveTouch, and WebKit helpers off exclusive CPU 7. */
 	if (strcmp(nm, "backboardd") == 0 ||
 	    strcmp(nm, "launchd") == 0 ||
 	    strcmp(nm, "launchd.darwin") == 0 ||
 	    strcmp(nm, "WindowServer") == 0 ||
 	    strcmp(nm, "SpringBoard") == 0 ||
+	    strcmp(nm, "assistivetouchd") == 0 ||
 	    strncmp(nm, "com.apple.WebKit", 16) == 0) {
 		return true;
 	}
@@ -431,6 +480,20 @@ hakios_fg_cpu7_set_task(task_t task, bool entering_fg)
 	if (entering_fg) {
 		if (hakios_fg_cpu7_task_excluded(task)) {
 			return;
+		}
+		char tname[24] = { 0 };
+		{
+			void *bsd = get_bsdtask_info(task);
+#if __arm64__
+			if (bsd != NULL) {
+				const char *nm = proc_name_address(bsd);
+				if (nm != NULL) {
+					strlcpy(tname, nm, sizeof(tname));
+				}
+			}
+#else
+			(void)bsd;
+#endif
 		}
 		thread_t main_th = (task->thread_count > 0)
 		    ? (thread_t)(void *)queue_first(&task->threads)
@@ -456,6 +519,7 @@ hakios_fg_cpu7_set_task(task_t task, bool entering_fg)
 		}
 		g_hakios_fg_cpu7_slots[0].task = task;
 		g_hakios_fg_cpu7_slots[0].thread = main_th;
+		strlcpy(g_hakios_fg_cpu7_slots[0].name, tname[0] ? tname : "?", sizeof(g_hakios_fg_cpu7_slots[0].name));
 		if (g_hakios_fg_cpu7_slot_cnt < HAKIOS_FG_CPU7_MAX_SLOTS) {
 			g_hakios_fg_cpu7_slot_cnt++;
 		}
@@ -5412,6 +5476,13 @@ choose_processor(
 						break;
 					}
 				}
+				/* (gl1365) Drop mid/little idle hint for fb_rt when M4 big core CPU 6 is free of RT. */
+				if (sched_slow_secondaries && hakios_is_fb_rt_thread(thread) &&
+				    processor->cpu_id < 6 && (pset->recommended_bitmask & (1ULL << 6)) != 0 &&
+				    !bit_test(pset->realtime_map, 6)) {
+					processor = PROCESSOR_NULL;
+					break;
+				}
 				if ((thread->sched_pri < BASEPRI_RTQUEUES) || processor_is_fast_track_candidate_for_realtime_thread(pset, processor)) {
 					return processor;
 				}
@@ -5425,10 +5496,15 @@ choose_processor(
 				 * to regain their previous executing processor.
 				 */
 				if (thread->sched_pri >= BASEPRI_RTQUEUES) {
-					if (processor_is_fast_track_candidate_for_realtime_thread(pset, processor)) {
+					if (sched_slow_secondaries && hakios_is_fb_rt_thread(thread) &&
+					    processor->cpu_id < 6 && (pset->recommended_bitmask & (1ULL << 6)) != 0 &&
+					    !bit_test(pset->realtime_map, 6)) {
+						processor = PROCESSOR_NULL;
+					} else if (processor_is_fast_track_candidate_for_realtime_thread(pset, processor)) {
 						return processor;
+					} else {
+						processor = PROCESSOR_NULL;
 					}
-					processor = PROCESSOR_NULL;
 				}
 
 				/* Otherwise, use hint as part of search below */
@@ -8954,6 +9030,14 @@ sched_ok_to_run_realtime_thread(processor_set_t pset, processor_t processor, boo
 #else
 	if (sched_slow_secondaries && hakios_fg_cpu7_active() && processor->cpu_id == 7 && (pset->recommended_bitmask & 0x7fULL) != 0) {
 		return false; /* (gl1361) keep RT threads off CPU 7 */
+	}
+	/* (gl1365) Prevent mid/little cores from stealing fb_rt from rt_runq while M4 big core CPU 6 is free of RT. */
+	if (sched_slow_secondaries && processor->cpu_id < 6 &&
+	    (pset->recommended_bitmask & (1ULL << 6)) != 0 &&
+	    !bit_test(pset->realtime_map, 6) &&
+	    rt_runq_count(pset) == 1 &&
+	    hakios_is_fb_rt_thread(rt_runq_first(&pset->rt_runq))) {
+		return false;
 	}
 	if (sched_slow_secondaries && processor->processor_primary != processor) {
 		/* (gl1332) Keep RT threads (e.g. backboardd fb_rt) on primary big/mid cores unless all primaries are busy with RT. */
