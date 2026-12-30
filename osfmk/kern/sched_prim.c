@@ -365,7 +365,6 @@ static uint32_t g_hakios_fg_cpu7_spin = 0;
 static task_t   g_hakios_fg_cpu7_task = TASK_NULL;
 static thread_t g_hakios_fg_cpu7_thread = THREAD_NULL;
 static task_t   g_hakios_sb_task = TASK_NULL;
-static thread_t g_hakios_sb_thread = THREAD_NULL;
 static uint64_t g_hakios_sb_win_start = 0;
 static uint64_t g_hakios_sb_win_ticks = 0;
 static uint64_t g_hakios_sb_anim_until = 0;
@@ -397,11 +396,22 @@ hakios_sb_anim_pulse(void)
 	os_atomic_store(&g_hakios_sb_anim_until, until, relaxed);
 }
 
+/* (gl1415) get_threadtask() calls zone_require_ro() on th->t_tro, which panics
+ * when the field is NULL. Only hand it threads whose thread_ro still exists. */
+static inline task_t
+hakios_thread_task(thread_t th)
+{
+	if (th == THREAD_NULL || th->t_tro == NULL) {
+		return TASK_NULL;
+	}
+	return get_threadtask(th);
+}
+
 static inline void
 hakios_sb_note_run(thread_t old_th, uint64_t ctime, uint64_t prev_dispatch)
 {
 	task_t sb = os_atomic_load(&g_hakios_sb_task, relaxed);
-	if (__probable(sb == TASK_NULL || old_th == THREAD_NULL || get_threadtask(old_th) != sb)) {
+	if (__probable(sb == TASK_NULL || hakios_thread_task(old_th) != sb)) {
 		return;
 	}
 	if (ctime <= prev_dispatch) {
@@ -509,13 +519,10 @@ hakios_fg_cpu7_set_task(task_t task, bool entering_fg)
 #if __arm64__
 			const char *nm = (bsd != NULL) ? proc_name_address(bsd) : NULL;
 			if (nm != NULL && strcmp(nm, "SpringBoard") == 0) {
-				thread_t sb_main = (task->thread_count > 0)
-				    ? (thread_t)(void *)queue_first(&task->threads)
-				    : THREAD_NULL;
+				/* (gl1415) Only the task pointer is kept (never dereferenced
+				 * without a live thread holding a reference to it); a cached
+				 * main-thread pointer became a dangling thread after exit. */
 				os_atomic_store(&g_hakios_sb_task, task, release);
-				if (sb_main != THREAD_NULL) {
-					os_atomic_store(&g_hakios_sb_thread, sb_main, release);
-				}
 				return;
 			}
 #else
@@ -556,6 +563,9 @@ hakios_fg_cpu7_set_task(task_t task, bool entering_fg)
 		hakios_fg_cpu7_spin_unlock();
 		splx(s);
 	} else {
+		if (task == os_atomic_load(&g_hakios_sb_task, relaxed)) {
+			os_atomic_store(&g_hakios_sb_task, TASK_NULL, release);
+		}
 		spl_t s = splsched();
 		hakios_fg_cpu7_spin_lock();
 		bool changed = false;
@@ -618,22 +628,20 @@ hakios_fg_cpu7_active(void)
 static inline bool
 hakios_is_sb_main_thread(thread_t th, task_t sb)
 {
-	if (sb == TASK_NULL || get_threadtask(th) != sb) {
+	/* (gl1415) Do not use a cached SpringBoard thread pointer: thread_ro and
+	 * struct thread are freed in thread_deallocate_complete(), and
+	 * get_threadtask() on that stale pointer panics in zone_require_ro()
+	 * (the gl1402 reboot/shutdown freeze). th is the live thread being
+	 * scheduled; if its task is sb then sb is alive because th holds a task
+	 * reference, and the first thread in sb->threads is the main thread. */
+	if (sb == TASK_NULL || hakios_thread_task(th) != sb) {
 		return false;
 	}
 	if ((th->state & (TH_TERMINATE | TH_TERMINATE2)) != 0) {
 		return false;
 	}
-	thread_t sb_th = os_atomic_load(&g_hakios_sb_thread, relaxed);
-	if (sb_th != THREAD_NULL && (sb_th->state & (TH_TERMINATE | TH_TERMINATE2)) == 0 &&
-	    get_threadtask(sb_th) == sb) {
-		return th == sb_th;
-	}
-	if (sb->thread_count > 0 && th == (thread_t)(void *)queue_first(&sb->threads)) {
-		os_atomic_store(&g_hakios_sb_thread, th, release);
-		return true;
-	}
-	return false;
+	return sb->thread_count > 0 &&
+	    th == (thread_t)(void *)queue_first(&sb->threads);
 }
 
 static inline bool
@@ -663,7 +671,7 @@ hakios_is_fg_cpu7_thread(thread_t th)
 		}
 		return false;
 	}
-	if (target_task != TASK_NULL && get_threadtask(th) == target_task &&
+	if (target_task != TASK_NULL && hakios_thread_task(th) == target_task &&
 	    target_task->thread_count > 0 &&
 	    th == (thread_t)(void *)queue_first(&target_task->threads) &&
 	    (th->state & (TH_TERMINATE | TH_TERMINATE2)) == 0) {
@@ -707,7 +715,7 @@ hakios_task_cur_cpu(task_t task)
 		processor_t p = processor_array[cpu];
 		if (p != PROCESSOR_NULL && p->state == PROCESSOR_RUNNING) {
 			thread_t th = p->active_thread;
-			if (th != THREAD_NULL && (th->state & TH_IDLE) == 0 && get_threadtask(th) == task) {
+			if (th != THREAD_NULL && (th->state & TH_IDLE) == 0 && hakios_thread_task(th) == task) {
 				return cpu;
 			}
 		}
@@ -6135,7 +6143,7 @@ thread_setrun(
 			if (thread->bound_processor == PROCESSOR_NULL && processor_array[7]->is_recommended) {
 				thread->bound_processor = processor_array[7];
 			}
-		} else if (thread->bound_processor == processor_array[7] && get_threadtask(thread) != kernel_task) {
+		} else if (thread->bound_processor == processor_array[7] && hakios_thread_task(thread) != kernel_task) {
 			thread->bound_processor = PROCESSOR_NULL;
 		}
 	}
