@@ -365,6 +365,7 @@ static uint32_t g_hakios_fg_cpu7_spin = 0;
 static task_t   g_hakios_fg_cpu7_task = TASK_NULL;
 static thread_t g_hakios_fg_cpu7_thread = THREAD_NULL;
 static task_t   g_hakios_sb_task = TASK_NULL;
+static thread_t g_hakios_sb_thread = THREAD_NULL;
 static uint64_t g_hakios_sb_win_start = 0;
 static uint64_t g_hakios_sb_win_ticks = 0;
 static uint64_t g_hakios_sb_anim_until = 0;
@@ -508,7 +509,13 @@ hakios_fg_cpu7_set_task(task_t task, bool entering_fg)
 #if __arm64__
 			const char *nm = (bsd != NULL) ? proc_name_address(bsd) : NULL;
 			if (nm != NULL && strcmp(nm, "SpringBoard") == 0) {
+				thread_t sb_main = (task->thread_count > 0)
+				    ? (thread_t)(void *)queue_first(&task->threads)
+				    : THREAD_NULL;
 				os_atomic_store(&g_hakios_sb_task, task, release);
+				if (sb_main != THREAD_NULL) {
+					os_atomic_store(&g_hakios_sb_thread, sb_main, release);
+				}
 				return;
 			}
 #else
@@ -597,14 +604,36 @@ bool hakios_fg_cpu7_active(void);
 bool
 hakios_fg_cpu7_active(void)
 {
-	if (os_atomic_load(&g_hakios_fg_cpu7_thread, relaxed) == THREAD_NULL) {
+	/* (gl1402) Unify SpringBoard as a foreground app on exclusive CPU 7: whenever either a
+	 * foreground app or SpringBoard is active, keep background daemons (boot storm, etc.) off CPU 7. */
+	if (os_atomic_load(&g_hakios_fg_cpu7_thread, relaxed) != THREAD_NULL) {
+		return true;
+	}
+	if (os_atomic_load(&g_hakios_sb_task, relaxed) != TASK_NULL) {
+		return true;
+	}
+	return false;
+}
+
+static inline bool
+hakios_is_sb_main_thread(thread_t th, task_t sb)
+{
+	if (sb == TASK_NULL || get_threadtask(th) != sb) {
 		return false;
 	}
-	uint64_t until = os_atomic_load(&g_hakios_sb_anim_until, relaxed);
-	if (until != 0 && mach_absolute_time() < until) {
+	if ((th->state & (TH_TERMINATE | TH_TERMINATE2)) != 0) {
 		return false;
 	}
-	return true;
+	thread_t sb_th = os_atomic_load(&g_hakios_sb_thread, relaxed);
+	if (sb_th != THREAD_NULL && (sb_th->state & (TH_TERMINATE | TH_TERMINATE2)) == 0 &&
+	    get_threadtask(sb_th) == sb) {
+		return th == sb_th;
+	}
+	if (sb->thread_count > 0 && th == (thread_t)(void *)queue_first(&sb->threads)) {
+		os_atomic_store(&g_hakios_sb_thread, th, release);
+		return true;
+	}
+	return false;
 }
 
 static inline bool
@@ -613,11 +642,17 @@ hakios_is_fg_cpu7_thread(thread_t th)
 	if (th == THREAD_NULL || (th->state & TH_IDLE) != 0) {
 		return false;
 	}
+	task_t sb = os_atomic_load(&g_hakios_sb_task, relaxed);
 	uint64_t until = os_atomic_load(&g_hakios_sb_anim_until, relaxed);
-	if (until != 0 && mach_absolute_time() < until) {
-		return false;
-	}
+	bool sb_anim = (until != 0 && mach_absolute_time() < until);
 	thread_t target = os_atomic_load(&g_hakios_fg_cpu7_thread, relaxed);
+	task_t target_task = os_atomic_load(&g_hakios_fg_cpu7_task, relaxed);
+
+	/* (gl1402) During SpringBoard animations (app launch / return to home) or when no foreground
+	 * app is active (lock screen / home screen / boot storm), SpringBoard owns exclusive CPU 7. */
+	if (sb_anim || (target == THREAD_NULL && target_task == TASK_NULL)) {
+		return hakios_is_sb_main_thread(th, sb);
+	}
 	if (target != THREAD_NULL) {
 		if (th == target) {
 			if ((th->state & (TH_TERMINATE | TH_TERMINATE2)) != 0) {
@@ -628,7 +663,6 @@ hakios_is_fg_cpu7_thread(thread_t th)
 		}
 		return false;
 	}
-	task_t target_task = os_atomic_load(&g_hakios_fg_cpu7_task, relaxed);
 	if (target_task != TASK_NULL && get_threadtask(th) == target_task &&
 	    target_task->thread_count > 0 &&
 	    th == (thread_t)(void *)queue_first(&target_task->threads) &&
