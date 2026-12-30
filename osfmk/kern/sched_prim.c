@@ -358,7 +358,6 @@ extern char *proc_name_address(struct proc *p);
 struct hakios_fg_cpu7_slot {
 	task_t   task;
 	thread_t thread;
-	char     name[24];
 };
 static struct hakios_fg_cpu7_slot g_hakios_fg_cpu7_slots[HAKIOS_FG_CPU7_MAX_SLOTS];
 static int      g_hakios_fg_cpu7_slot_cnt = 0;
@@ -379,38 +378,6 @@ hakios_is_fb_rt_thread(thread_t th)
 {
 	thread_t fb = os_atomic_load(&g_hakios_fb_rt_thread, relaxed);
 	return fb != THREAD_NULL && th == fb;
-}
-
-void hakios_fg_cpu7_cur_info(char *name_out, size_t n, int *cpu_out);
-void
-hakios_fg_cpu7_cur_info(char *name_out, size_t n, int *cpu_out)
-{
-	if (name_out != NULL && n > 0) {
-		name_out[0] = '-';
-		if (n > 1) {
-			name_out[1] = '\0';
-		}
-	}
-	if (cpu_out != NULL) {
-		*cpu_out = -1;
-	}
-	spl_t s = splsched();
-	while (os_atomic_xchg(&g_hakios_fg_cpu7_spin, 1, acquire) != 0) {
-		cpu_pause();
-	}
-	if (g_hakios_fg_cpu7_slot_cnt > 0) {
-		if (name_out != NULL && n > 0) {
-			strlcpy(name_out, g_hakios_fg_cpu7_slots[0].name, n);
-		}
-		if (cpu_out != NULL && g_hakios_fg_cpu7_slots[0].thread != THREAD_NULL) {
-			processor_t lp = g_hakios_fg_cpu7_slots[0].thread->last_processor;
-			if (lp != PROCESSOR_NULL) {
-				*cpu_out = lp->cpu_id;
-			}
-		}
-	}
-	os_atomic_store(&g_hakios_fg_cpu7_spin, 0, release);
-	splx(s);
 }
 
 static inline void
@@ -482,20 +449,6 @@ hakios_fg_cpu7_set_task(task_t task, bool entering_fg)
 		if (hakios_fg_cpu7_task_excluded(task)) {
 			return;
 		}
-		char tname[24] = { 0 };
-		{
-			void *bsd = get_bsdtask_info(task);
-#if __arm64__
-			if (bsd != NULL) {
-				const char *nm = proc_name_address(bsd);
-				if (nm != NULL) {
-					strlcpy(tname, nm, sizeof(tname));
-				}
-			}
-#else
-			(void)bsd;
-#endif
-		}
 		thread_t main_th = (task->thread_count > 0)
 		    ? (thread_t)(void *)queue_first(&task->threads)
 		    : THREAD_NULL;
@@ -520,7 +473,6 @@ hakios_fg_cpu7_set_task(task_t task, bool entering_fg)
 		}
 		g_hakios_fg_cpu7_slots[0].task = task;
 		g_hakios_fg_cpu7_slots[0].thread = main_th;
-		strlcpy(g_hakios_fg_cpu7_slots[0].name, tname[0] ? tname : "?", sizeof(g_hakios_fg_cpu7_slots[0].name));
 		if (g_hakios_fg_cpu7_slot_cnt < HAKIOS_FG_CPU7_MAX_SLOTS) {
 			g_hakios_fg_cpu7_slot_cnt++;
 		}
