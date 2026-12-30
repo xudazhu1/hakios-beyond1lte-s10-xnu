@@ -364,7 +364,63 @@ static int      g_hakios_fg_cpu7_slot_cnt = 0;
 static uint32_t g_hakios_fg_cpu7_spin = 0;
 static task_t   g_hakios_fg_cpu7_task = TASK_NULL;
 static thread_t g_hakios_fg_cpu7_thread = THREAD_NULL;
+static task_t   g_hakios_sb_task = TASK_NULL;
+static uint64_t g_hakios_sb_win_start = 0;
+static uint64_t g_hakios_sb_win_ticks = 0;
+static uint64_t g_hakios_sb_anim_until = 0;
+static uint64_t g_hakios_sb_ticks_50ms = 0;
+static uint64_t g_hakios_sb_ticks_2ms = 0;
+static uint64_t g_hakios_sb_ticks_80ms = 0;
 static thread_t g_hakios_fb_rt_thread = THREAD_NULL;
+
+static inline void
+hakios_sb_init_thresholds(void)
+{
+	if (__improbable(g_hakios_sb_ticks_50ms == 0)) {
+		uint64_t t50 = 0, t2 = 0, t80 = 0;
+		nanoseconds_to_absolutetime(50ull * NSEC_PER_MSEC, &t50);
+		nanoseconds_to_absolutetime(2ull * NSEC_PER_MSEC, &t2);
+		nanoseconds_to_absolutetime(80ull * NSEC_PER_MSEC, &t80);
+		g_hakios_sb_ticks_2ms = t2;
+		g_hakios_sb_ticks_80ms = t80;
+		os_atomic_store(&g_hakios_sb_ticks_50ms, t50, release);
+	}
+}
+
+void hakios_sb_anim_pulse(void);
+void
+hakios_sb_anim_pulse(void)
+{
+	hakios_sb_init_thresholds();
+	uint64_t until = mach_absolute_time() + g_hakios_sb_ticks_80ms;
+	os_atomic_store(&g_hakios_sb_anim_until, until, relaxed);
+}
+
+static inline void
+hakios_sb_note_run(thread_t old_th, uint64_t ctime, uint64_t prev_dispatch)
+{
+	task_t sb = os_atomic_load(&g_hakios_sb_task, relaxed);
+	if (__probable(sb == TASK_NULL || old_th == THREAD_NULL || get_threadtask(old_th) != sb)) {
+		return;
+	}
+	if (ctime <= prev_dispatch) {
+		return;
+	}
+	hakios_sb_init_thresholds();
+	uint64_t ran = ctime - prev_dispatch;
+	uint64_t ws = os_atomic_load(&g_hakios_sb_win_start, relaxed);
+	uint64_t acc;
+	if (ws == 0 || ctime < ws || (ctime - ws) >= g_hakios_sb_ticks_50ms) {
+		os_atomic_store(&g_hakios_sb_win_start, ctime, relaxed);
+		os_atomic_store(&g_hakios_sb_win_ticks, ran, relaxed);
+		acc = ran;
+	} else {
+		acc = os_atomic_add(&g_hakios_sb_win_ticks, ran, relaxed);
+	}
+	if (acc >= g_hakios_sb_ticks_2ms) {
+		os_atomic_store(&g_hakios_sb_anim_until, ctime + g_hakios_sb_ticks_80ms, relaxed);
+	}
+}
 
 void hakios_set_fb_rt_thread(thread_t th);
 void
@@ -446,6 +502,19 @@ hakios_fg_cpu7_set_task(task_t task, bool entering_fg)
 		return;
 	}
 	if (entering_fg) {
+		/* (gl1371) Record SpringBoard task pointer for dynamic animation-state detection (never dereferenced). */
+		{
+			void *bsd = get_bsdtask_info(task);
+#if __arm64__
+			const char *nm = (bsd != NULL) ? proc_name_address(bsd) : NULL;
+			if (nm != NULL && strcmp(nm, "SpringBoard") == 0) {
+				os_atomic_store(&g_hakios_sb_task, task, release);
+				return;
+			}
+#else
+			(void)bsd;
+#endif
+		}
 		if (hakios_fg_cpu7_task_excluded(task)) {
 			return;
 		}
@@ -528,13 +597,24 @@ bool hakios_fg_cpu7_active(void);
 bool
 hakios_fg_cpu7_active(void)
 {
-	return os_atomic_load(&g_hakios_fg_cpu7_thread, relaxed) != THREAD_NULL;
+	if (os_atomic_load(&g_hakios_fg_cpu7_thread, relaxed) == THREAD_NULL) {
+		return false;
+	}
+	uint64_t until = os_atomic_load(&g_hakios_sb_anim_until, relaxed);
+	if (until != 0 && mach_absolute_time() < until) {
+		return false;
+	}
+	return true;
 }
 
 static inline bool
 hakios_is_fg_cpu7_thread(thread_t th)
 {
 	if (th == THREAD_NULL || (th->state & TH_IDLE) != 0) {
+		return false;
+	}
+	uint64_t until = os_atomic_load(&g_hakios_sb_anim_until, relaxed);
+	if (until != 0 && mach_absolute_time() < until) {
 		return false;
 	}
 	thread_t target = os_atomic_load(&g_hakios_fg_cpu7_thread, relaxed);
@@ -3369,6 +3449,7 @@ thread_invoke(
 
 			self->reason = reason;
 
+			hakios_sb_note_run(self, ctime, processor->last_dispatch);
 			processor->last_dispatch = ctime;
 			self->last_run_time = ctime;
 			timer_update(&thread->runnable_timer, ctime);
@@ -3511,6 +3592,7 @@ need_stack:
 
 	self->reason = reason;
 
+	hakios_sb_note_run(self, ctime, processor->last_dispatch);
 	processor->last_dispatch = ctime;
 	self->last_run_time = ctime;
 	timer_update(&thread->runnable_timer, ctime);
