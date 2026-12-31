@@ -4549,18 +4549,35 @@ hfs_vnop_renamex(struct vnop_renamex_args *ap)
 	
 	/* Check the flags first, so we can avoid grabbing locks if necessary */
 	if (ap->a_flags) {
-		/* These are the only flags we support for now */
-		if ((ap->a_flags & (VFS_RENAME_EXCL)) == 0) {
-			return ENOTSUP;	
+		/*
+		 * HakiOS (gl1451): iOS 16.5 assetsd/PhotoKit imports external files into
+		 * /private/var/mobile/Media/DCIM via renameatx_np(..., RENAME_SECLUDE [| RENAME_EXCL]).
+		 * HFS+ does not track APFS seclude semantics; accept RENAME_SECLUDE (0x1) while
+		 * preserving VFS_RENAME_EXCL and still rejecting unsupported flags (e.g. RENAME_SWAP).
+		 */
+		uint32_t hfs_rflags = (uint32_t)(ap->a_flags & VFS_RENAME_FLAGS_MASK);
+/* diag_start_xudaz */
+		if (hfs_rflags & 1u) {
+			static int gl1451_ren_cnt;
+			char pname[32];
+			proc_selfname(pname, sizeof(pname));
+			if (strcmp(pname, "assetsd") == 0 && ++gl1451_ren_cnt <= 16) {
+				extern void loader_log_line(const char *line);
+				char msg[96];
+				snprintf(msg, sizeof(msg),
+				    "gl1451 hfs_rename: proc=%s flags=0x%x (accepting RENAME_SECLUDE)\n",
+				    pname, hfs_rflags);
+				loader_log_line(msg);
+			}
 		}
-		
-		/* The rename flags are mutually exclusive for HFS+ */
-		switch (ap->a_flags & VFS_RENAME_FLAGS_MASK) {
-			case VFS_RENAME_EXCL: 
-				rename_exclusive = true;			
-				break;
-			default: 
+/* diag_end_xudaz */
+		hfs_rflags &= ~1u; /* strip RENAME_SECLUDE */
+		if (hfs_rflags != 0) {
+			if (hfs_rflags == VFS_RENAME_EXCL) {
+				rename_exclusive = true;
+			} else {
 				return ENOTSUP;
+			}
 		}
 	}	
 	
