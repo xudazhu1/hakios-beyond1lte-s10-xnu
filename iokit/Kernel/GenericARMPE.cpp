@@ -451,6 +451,7 @@ GenericARMPE::start(IOService * provider)
 
 	/* Stand-ins for the closed graphics drivers that the Darwin window server talks to. */
 	MiniIOSurfaceStart(this);
+	hakios_m2m_publish(this);
 	MiniIOMobileFramebufferStart(this);
 	MiniAppleKeyStoreStart();
 	MiniIONetworkStackStart();

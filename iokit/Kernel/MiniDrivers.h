@@ -19,5 +19,6 @@ void MiniIOMobileFramebufferStart(IOService * provider);
 void MiniAppleKeyStoreStart(void);
 void MiniIONetworkStackStart(void);
 void MiniIOAESAcceleratorStart(void);
+extern "C" void hakios_m2m_publish(IOService * provider);   /* hakios.m2m_scaler.cpp: AppleM2ScalerCSCDriver (m2m=0 off) */
 
 #endif /* _IOKIT_MINIDRIVERS_H */
