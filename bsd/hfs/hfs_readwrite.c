@@ -3091,6 +3091,7 @@ fail_change_next_allocation:
 		return 0;
 
 	case 0x80044a48U: /* _IOW('J', 72, uint32_t): _fpfs_fset_syncroot */
+	case 0x80084a02U: /* _IOW('J', 2, uint64_t): _fpfs_pkg_get_bundle_bit_at / enable_dirstat */
 		return 0;
 
 	default:
