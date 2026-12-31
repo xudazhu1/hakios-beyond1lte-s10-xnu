@@ -3544,16 +3544,6 @@ vfs_fstypename_for_proc(struct mount *mp, const char *orig)
 		}
 		size_t toklen = (size_t)(comma - s);
 		if ((toklen == 1 && s[0] == '*') || (toklen == plen && strncmp(s, pname, plen) == 0)) {
-			/* diag_start_xudaz */
-			static int var_apfs_log_cnt = 0;
-			if (__atomic_add_fetch(&var_apfs_log_cnt, 1, __ATOMIC_RELAXED) <= 16) {
-				extern void loader_log_line(const char *line);
-				char msg[128];
-				snprintf(msg, sizeof(msg), "gl1453 var_apfs: proc=%s mnt=%s -> apfs",
-				    pname, mp->mnt_vfsstat.f_mntonname);
-				loader_log_line(msg);
-			}
-			/* diag_end_xudaz */
 			return "apfs";
 		}
 		s = (*comma == ',') ? (comma + 1) : comma;

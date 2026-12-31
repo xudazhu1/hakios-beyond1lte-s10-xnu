@@ -3096,17 +3096,6 @@ fail_change_next_allocation:
 
 	default:
 		if (IOCGROUP(ap->a_command) == 'J') {
-			/* diag_start_xudaz */
-			static int j_unk_cnt = 0;
-			if (__atomic_add_fetch(&j_unk_cnt, 1, __ATOMIC_RELAXED) <= 16) {
-				extern void loader_log_line(const char *line);
-				proc_t p = current_proc();
-				char msg[128];
-				snprintf(msg, sizeof(msg), "gl1457 hfs_ioctl_J_unk: proc=%s cmd=0x%lx",
-				    p != NULL ? proc_best_name(p) : "?", (unsigned long)ap->a_command);
-				loader_log_line(msg);
-			}
-			/* diag_end_xudaz */
 			return (ENOTSUP);
 		}
 		return (ENOTTY);

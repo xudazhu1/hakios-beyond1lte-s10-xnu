@@ -527,15 +527,6 @@ cp_vnode_getclass(struct vnode *vp, cp_key_class_t *class)
 
 	/* Is the mount point formatted for content protection? */
 	if (!cp_fs_protected(VTOVFS(vp))) {
-/* diag_start_xudaz */
-		static int gl1451_cpg_cnt;
-		char pname[32];
-		proc_selfname(pname, sizeof(pname));
-		if (strcmp(pname, "assetsd") == 0 && ++gl1451_cpg_cnt <= 16) {
-			extern void loader_log_line(const char *line);
-			loader_log_line("gl1451 hfs_cprotect: cp_vnode_getclass -> ENOTSUP (proc=assetsd)\n");
-		}
-/* diag_end_xudaz */
 		return ENOTSUP;
 	}
 
@@ -616,19 +607,6 @@ cp_vnode_setclass(struct vnode *vp, cp_key_class_t newclass)
 
 	/* Is the mount point formatted for content protection? */
 	if (!cp_fs_protected(VTOVFS(vp))) {
-/* diag_start_xudaz */
-		static int gl1451_cps_cnt;
-		char pname[32];
-		proc_selfname(pname, sizeof(pname));
-		if (strcmp(pname, "assetsd") == 0 && ++gl1451_cps_cnt <= 16) {
-			extern void loader_log_line(const char *line);
-			char msg[96];
-			snprintf(msg, sizeof(msg),
-			    "gl1451 hfs_cprotect: cp_vnode_setclass(%d) -> ENOTSUP (proc=assetsd)\n",
-			    (int)newclass);
-			loader_log_line(msg);
-		}
-/* diag_end_xudaz */
 		return ENOTSUP;
 	}
 
