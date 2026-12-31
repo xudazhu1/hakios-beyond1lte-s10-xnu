@@ -1185,11 +1185,7 @@ getvolattrlist(vfs_context_t ctx, vnode_t vp, struct attrlist *alp,
 		varsize += roundup(strlen(mnt->mnt_vfsstat.f_mntfromname) + 1, 4);
 	}
 	if (alp->volattr & ATTR_VOL_FSTYPENAME) {
-		if (mnt->mnt_kern_flag & MNTK_TYPENAME_OVERRIDE) {
-			fstypename = mnt->fstypename_override;
-		} else {
-			fstypename = mnt->mnt_vfsstat.f_fstypename;
-		}
+		fstypename = vfs_fstypename_for_proc(mnt, mnt->mnt_vfsstat.f_fstypename);
 		varsize += roundup(strlen(fstypename) + 1, 4);
 	}
 

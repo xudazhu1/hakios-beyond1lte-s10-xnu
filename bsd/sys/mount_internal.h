@@ -514,6 +514,8 @@ extern int sync_timeout_seconds;
 
 KALLOC_TYPE_DECLARE(mount_zone);
 
+extern const char *vfs_fstypename_for_proc(struct mount *mp, const char *orig);
+
 __END_DECLS
 
 #endif /* !_SYS_MOUNT_INTERNAL_H_ */

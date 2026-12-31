@@ -3499,6 +3499,68 @@ out:
 	return error;
 }
 
+/*
+ * Files app / fileproviderd refuses to mount "On My iPhone" (LocalStorageFileProvider)
+ * unless /private/var reports fstypename "apfs". Present /private/var (HFS+) as "apfs"
+ * only to processes listed in boot-arg var_apfs=... (default: "fileproviderd";
+ * var_apfs=0 disables).
+ */
+const char *
+vfs_fstypename_for_proc(struct mount *mp, const char *orig)
+{
+	static int var_apfs_inited = 0;
+	static char var_apfs_list[128] = "fileproviderd";
+	const char *base;
+
+	if (mp != NULL && (mp->mnt_kern_flag & MNTK_TYPENAME_OVERRIDE)) {
+		base = &mp->fstypename_override[0];
+	} else {
+		base = orig;
+	}
+	if (mp == NULL || base == NULL) {
+		return base;
+	}
+	if (!var_apfs_inited) {
+		(void)PE_parse_boot_argn("var_apfs", var_apfs_list, sizeof(var_apfs_list));
+		var_apfs_inited = 1;
+	}
+	if (var_apfs_list[0] == '\0' || (var_apfs_list[0] == '0' && var_apfs_list[1] == '\0')) {
+		return base;
+	}
+	if (strcmp(base, "hfs") != 0 || strcmp(mp->mnt_vfsstat.f_mntonname, "/private/var") != 0) {
+		return base;
+	}
+	proc_t p = current_proc();
+	const char *pname = (p != NULL) ? proc_best_name(p) : NULL;
+	if (pname == NULL || pname[0] == '\0') {
+		return base;
+	}
+	size_t plen = strlen(pname);
+	const char *s = var_apfs_list;
+	while (*s != '\0') {
+		const char *comma = s;
+		while (*comma != '\0' && *comma != ',') {
+			comma++;
+		}
+		size_t toklen = (size_t)(comma - s);
+		if ((toklen == 1 && s[0] == '*') || (toklen == plen && strncmp(s, pname, plen) == 0)) {
+			/* diag_start_xudaz */
+			static int var_apfs_log_cnt = 0;
+			if (__atomic_add_fetch(&var_apfs_log_cnt, 1, __ATOMIC_RELAXED) <= 16) {
+				extern void loader_log_line(const char *line);
+				char msg[128];
+				snprintf(msg, sizeof(msg), "gl1453 var_apfs: proc=%s mnt=%s -> apfs",
+				    pname, mp->mnt_vfsstat.f_mntonname);
+				loader_log_line(msg);
+			}
+			/* diag_end_xudaz */
+			return "apfs";
+		}
+		s = (*comma == ',') ? (comma + 1) : comma;
+	}
+	return base;
+}
+
 void
 vfs_get_statfs64(struct mount *mp, struct statfs64 *sfs)
 {
@@ -3519,11 +3581,7 @@ vfs_get_statfs64(struct mount *mp, struct statfs64 *sfs)
 	sfs->f_flags = mp->mnt_flag & MNT_VISFLAGMASK;
 	sfs->f_fssubtype = vsfs->f_fssubtype;
 	sfs->f_flags_ext = (mp->mnt_kern_flag & MNTK_SYSTEMDATA) ? MNT_EXT_ROOT_DATA_VOL : 0;
-	if (mp->mnt_kern_flag & MNTK_TYPENAME_OVERRIDE) {
-		strlcpy(&sfs->f_fstypename[0], &mp->fstypename_override[0], MFSTYPENAMELEN);
-	} else {
-		strlcpy(&sfs->f_fstypename[0], &vsfs->f_fstypename[0], MFSTYPENAMELEN);
-	}
+	strlcpy(&sfs->f_fstypename[0], vfs_fstypename_for_proc(mp, &vsfs->f_fstypename[0]), MFSTYPENAMELEN);
 	strlcpy(&sfs->f_mntonname[0], &vsfs->f_mntonname[0], MAXPATHLEN);
 	strlcpy(&sfs->f_mntfromname[0], &vsfs->f_mntfromname[0], MAXPATHLEN);
 }
@@ -13796,11 +13854,7 @@ munge_statfs(struct mount *mp, struct vfsstatfs *sfsp,
 		sfs.f_ffree = (user64_long_t)sfsp->f_ffree;
 		sfs.f_fsid = sfsp->f_fsid;
 		sfs.f_owner = sfsp->f_owner;
-		if (mp->mnt_kern_flag & MNTK_TYPENAME_OVERRIDE) {
-			strlcpy(&sfs.f_fstypename[0], &mp->fstypename_override[0], MFSNAMELEN);
-		} else {
-			strlcpy(&sfs.f_fstypename[0], &sfsp->f_fstypename[0], MFSNAMELEN);
-		}
+		strlcpy(&sfs.f_fstypename[0], vfs_fstypename_for_proc(mp, &sfsp->f_fstypename[0]), MFSNAMELEN);
 		strlcpy(&sfs.f_mntonname[0], &sfsp->f_mntonname[0], MNAMELEN);
 		strlcpy(&sfs.f_mntfromname[0], &sfsp->f_mntfromname[0], MNAMELEN);
 
@@ -13874,11 +13928,7 @@ munge_statfs(struct mount *mp, struct vfsstatfs *sfsp,
 		sfs.f_ffree = (user32_long_t)sfsp->f_ffree;
 		sfs.f_fsid = sfsp->f_fsid;
 		sfs.f_owner = sfsp->f_owner;
-		if (mp->mnt_kern_flag & MNTK_TYPENAME_OVERRIDE) {
-			strlcpy(&sfs.f_fstypename[0], &mp->fstypename_override[0], MFSNAMELEN);
-		} else {
-			strlcpy(&sfs.f_fstypename[0], &sfsp->f_fstypename[0], MFSNAMELEN);
-		}
+		strlcpy(&sfs.f_fstypename[0], vfs_fstypename_for_proc(mp, &sfsp->f_fstypename[0]), MFSNAMELEN);
 		strlcpy(&sfs.f_mntonname[0], &sfsp->f_mntonname[0], MNAMELEN);
 		strlcpy(&sfs.f_mntfromname[0], &sfsp->f_mntfromname[0], MNAMELEN);
 

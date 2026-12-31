@@ -4792,11 +4792,7 @@ sysctl_vfs_ctlbyfsid(__unused struct sysctl_oid *oidp, void *arg1, int arg2,
 			sfs->f_ffree = (user64_long_t)sp->f_ffree;
 			sfs->f_fsid = sp->f_fsid;
 			sfs->f_owner = sp->f_owner;
-			if (mp->mnt_kern_flag & MNTK_TYPENAME_OVERRIDE) {
-				strlcpy(&sfs->f_fstypename[0], &mp->fstypename_override[0], MFSNAMELEN);
-			} else {
-				strlcpy(sfs->f_fstypename, sp->f_fstypename, MFSNAMELEN);
-			}
+			strlcpy(sfs->f_fstypename, vfs_fstypename_for_proc(mp, sp->f_fstypename), MFSNAMELEN);
 			strlcpy(sfs->f_mntonname, sp->f_mntonname, MNAMELEN);
 			strlcpy(sfs->f_mntfromname, sp->f_mntfromname, MNAMELEN);
 
@@ -4859,11 +4855,7 @@ sysctl_vfs_ctlbyfsid(__unused struct sysctl_oid *oidp, void *arg1, int arg2,
 			sfs->f_fsid = sp->f_fsid;
 			sfs->f_owner = sp->f_owner;
 
-			if (mp->mnt_kern_flag & MNTK_TYPENAME_OVERRIDE) {
-				strlcpy(&sfs->f_fstypename[0], &mp->fstypename_override[0], MFSNAMELEN);
-			} else {
-				strlcpy(sfs->f_fstypename, sp->f_fstypename, MFSNAMELEN);
-			}
+			strlcpy(sfs->f_fstypename, vfs_fstypename_for_proc(mp, sp->f_fstypename), MFSNAMELEN);
 			strlcpy(sfs->f_mntonname, sp->f_mntonname, MNAMELEN);
 			strlcpy(sfs->f_mntfromname, sp->f_mntfromname, MNAMELEN);
 
