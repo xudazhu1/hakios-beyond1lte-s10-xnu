@@ -3509,7 +3509,7 @@ const char *
 vfs_fstypename_for_proc(struct mount *mp, const char *orig)
 {
 	static int var_apfs_inited = 0;
-	static char var_apfs_list[128] = "fileproviderd";
+	static char var_apfs_list[128] = "fileproviderd,LocalStorageFileProvider,LocalStorageFil";
 	const char *base;
 
 	if (mp != NULL && (mp->mnt_kern_flag & MNTK_TYPENAME_OVERRIDE)) {

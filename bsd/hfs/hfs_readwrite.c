@@ -3072,7 +3072,42 @@ fail_change_next_allocation:
 	case FSIOC_CAS_BSDFLAGS:
 		return hfs_cas_bsdflags(hfsmp, vp, ap);
 
+	/*
+	 * Compatibility stubs for FPFS / LocalStorageFileProvider APFS ('J') fsctls on HFS+
+	 * /private/var: local storage has no cloud eviction or sync roots, so return 0 (flags=0).
+	 */
+	case 0x40084a47U: /* _IOR('J', 71, uint64_t): _fpfs_is_evictable / purgeable flags */
+	case 0x40084a4aU: /* _IOR('J', 74, uint64_t): _fpfs_fget_parent_syncroot */
+	case 0xc0084a44U: /* _IOWR('J', 68, uint64_t): _fpfs_unset_evictable */
+		if (ap->a_data != NULL) {
+			*(uint64_t *)ap->a_data = 0;
+		}
+		return 0;
+
+	case 0x40044a48U: /* _IOR('J', 72, uint32_t): _fpfs_fget_syncroot */
+		if (ap->a_data != NULL) {
+			*(uint32_t *)ap->a_data = 0;
+		}
+		return 0;
+
+	case 0x80044a48U: /* _IOW('J', 72, uint32_t): _fpfs_fset_syncroot */
+		return 0;
+
 	default:
+		if (IOCGROUP(ap->a_command) == 'J') {
+			/* diag_start_xudaz */
+			static int j_unk_cnt = 0;
+			if (__atomic_add_fetch(&j_unk_cnt, 1, __ATOMIC_RELAXED) <= 16) {
+				extern void loader_log_line(const char *line);
+				proc_t p = current_proc();
+				char msg[128];
+				snprintf(msg, sizeof(msg), "gl1457 hfs_ioctl_J_unk: proc=%s cmd=0x%lx",
+				    p != NULL ? proc_best_name(p) : "?", (unsigned long)ap->a_command);
+				loader_log_line(msg);
+			}
+			/* diag_end_xudaz */
+			return (ENOTSUP);
+		}
 		return (ENOTTY);
 	}
 
