@@ -66,34 +66,47 @@ extern "C" void hakios_set_fb_rt_thread(thread_t th); /* osfmk/kern/sched_prim.c
  * frame-rate overlay off the scan-out buffer.  The overlay itself is not in this tree: it came from the tree the
  * gl607 image was built from, and that object is cut short.  Nothing is drawn, so there is nothing to erase.
  */
+extern "C" volatile int hakios_fps_osd_visible;
+volatile int hakios_fps_osd_visible = 1;
+
+static void fpsOsdDraw(uint8_t * writeBase, const uint8_t * readBase, uint32_t width, uint32_t height,
+    uint32_t rowbytes, bool isNewFrame);
+static void fpsOsdRestoreBox(void);
+
 extern "C" void
 hakios_fps_overlay_erase(void)
 {
+	fpsOsdRestoreBox();
+}
+
+extern "C" void
+hakios_fps_overlay_redraw(void)
+{
+	fpsOsdDraw(NULL, NULL, 0, 0, 0, false);
 }
 
 /*
- * On-screen frame rate and CPU use, drawn by the kernel into the composed frame at the top left, from the third line:
+ * On-screen frame rate and CPU use, drawn by the kernel into the composed frame at the top left:
  *   FPS 60
  *   CPU 146%
  *   CoolMarket 79%
  *   backboardd 57%
- * The count is the frames shown in the last second (one window, no logging). The CPU lines are the CPU time of all
- * processes and of the two busiest over the last second, in the units cputop prints: 100% is one core's whole
- * time, so eight busy cores read 800%. They come from the same per-task counters proc_taskinfo gives user space, read
- * in the kernel (recount_task_times) under the process list lock. The text is redrawn on every frame because the
- * scan-out buffers change from frame to frame. 5x7 font, 4x, white on black.
+ * 5x7 font at 2x (10x14 px), semi-transparent rounded dark pill with padding, backed by a saved copy of the
+ * underlying pixels so idle 1 Hz refreshes never darken over themselves and toggling off erases cleanly.
  */
-#define FPS_OSD_SCALE   4
+#define FPS_OSD_SCALE   2
 #define FPS_OSD_CHAR_W  (5 * FPS_OSD_SCALE)
 #define FPS_OSD_STEP    (6 * FPS_OSD_SCALE)
-#define FPS_OSD_LINE_H  (7 * FPS_OSD_SCALE + 8)
-#define FPS_OSD_X       8
-#define FPS_OSD_Y       (8 + 2 * FPS_OSD_LINE_H)
+#define FPS_OSD_LINE_H  (7 * FPS_OSD_SCALE + 4)
+#define FPS_OSD_PAD_X   10
+#define FPS_OSD_PAD_Y   7
+#define FPS_OSD_RADIUS  8
+#define FPS_OSD_X       14
+#define FPS_OSD_Y       96
 #define FPS_OSD_COLS    22
-#define FPS_OSD_BOX_W   (FPS_OSD_COLS * FPS_OSD_STEP + 4)
-#define FPS_OSD_BOX_H   (7 * FPS_OSD_SCALE + 4)
+#define FPS_OSD_BOX_W   (FPS_OSD_COLS * FPS_OSD_STEP - (FPS_OSD_STEP - FPS_OSD_CHAR_W) + 2 * FPS_OSD_PAD_X)
 #define FPS_OSD_LINES   4
-#define FPS_OSD_AREA_H  ((FPS_OSD_LINES - 1) * FPS_OSD_LINE_H + FPS_OSD_BOX_H)
+#define FPS_OSD_AREA_H  ((FPS_OSD_LINES - 1) * FPS_OSD_LINE_H + 7 * FPS_OSD_SCALE + 2 * FPS_OSD_PAD_Y)
 #define CPU_OSD_PERIOD_NS NSEC_PER_SEC
 #define CPU_OSD_MAX_PROCS 512
 
@@ -205,7 +218,6 @@ static uint64_t fpsOsdWindow;
 static uint32_t fpsOsdFrames;
 static uint32_t fpsOsdValue;
 static char fpsOsdText[16] = "FPS --";
-static uint32_t fpsOsdEraseW;
 
 static char cpuOsdTotal[16] = "CPU --";
 static char cpuOsdTop1[32];
@@ -373,12 +385,72 @@ fpsOsdTick(void)
 	}
 }
 
+static uint32_t fpsOsdSaved[FPS_OSD_AREA_H * FPS_OSD_BOX_W];
+static bool fpsOsdSavedValid;
+static uint8_t * fpsOsdLastBase;
+static uint32_t fpsOsdLastW, fpsOsdLastH, fpsOsdLastRowBytes, fpsOsdLastBoxW;
+
+static inline uint32_t
+fpsOsdCornerCov(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+	uint32_t r = FPS_OSD_RADIUS;
+	int32_t dx = 0, dy = 0;
+
+	if (x < r) {
+		dx = (int32_t)r - (int32_t)x;
+	} else if (x >= w - r) {
+		dx = (int32_t)x - (int32_t)(w - r - 1);
+	}
+	if (y < r) {
+		dy = (int32_t)r - (int32_t)y;
+	} else if (y >= h - r) {
+		dy = (int32_t)y - (int32_t)(h - r - 1);
+	}
+	if (dx == 0 || dy == 0) {
+		return 256u;
+	}
+	int32_t d2 = (dx * 2 - 1) * (dx * 2 - 1) + (dy * 2 - 1) * (dy * 2 - 1);
+	int32_t rIn = (int32_t)(2 * r - 1);
+	int32_t rOut = (int32_t)(2 * r + 1);
+	if (d2 <= rIn * rIn) {
+		return 256u;
+	}
+	if (d2 >= rOut * rOut) {
+		return 0u;
+	}
+	return 128u;
+}
+
+static void
+fpsOsdRestoreBox(void)
+{
+	if (!fpsOsdSavedValid || fpsOsdLastBase == NULL || fpsOsdLastBoxW == 0) {
+		return;
+	}
+	uint32_t x0 = FPS_OSD_X, y0 = FPS_OSD_Y;
+	uint32_t restoreW = fpsOsdLastBoxW;
+	if (restoreW > FPS_OSD_BOX_W) {
+		restoreW = FPS_OSD_BOX_W;
+	}
+	if (fpsOsdLastW < x0 + restoreW || fpsOsdLastH < y0 + FPS_OSD_AREA_H ||
+	    fpsOsdLastRowBytes < (x0 + restoreW) * 4) {
+		return;
+	}
+	for (uint32_t y = 0; y < FPS_OSD_AREA_H; y++) {
+		uint32_t * dst = (uint32_t *)(fpsOsdLastBase + (size_t)(y0 + y) * fpsOsdLastRowBytes) + x0;
+		const uint32_t * src = &fpsOsdSaved[y * FPS_OSD_BOX_W];
+		memcpy(dst, src, (size_t)restoreW * sizeof(uint32_t));
+	}
+	fpsOsdLastBoxW = 0;
+	__asm__ volatile ("dsb sy" ::: "memory");
+}
+
 static void
 fpsOsdDrawLine(uint8_t * base, uint32_t width, uint32_t rowbytes, uint32_t y0, const char * text)
 {
 	for (size_t i = 0; text[i] != '\0' && i < FPS_OSD_COLS; i++) {
 		const uint8_t * glyph = fpsOsdGlyph(text[i]);
-		uint32_t cx = FPS_OSD_X + (uint32_t) i * FPS_OSD_STEP;
+		uint32_t cx = FPS_OSD_X + FPS_OSD_PAD_X + (uint32_t) i * FPS_OSD_STEP;
 
 		if (glyph == NULL || cx + FPS_OSD_CHAR_W > width) {
 			continue;
@@ -404,15 +476,45 @@ fpsOsdDrawLine(uint8_t * base, uint32_t width, uint32_t rowbytes, uint32_t y0, c
 }
 
 static void
-fpsOsdDraw(uint8_t * base, uint32_t width, uint32_t height, uint32_t rowbytes)
+fpsOsdDraw(uint8_t * writeBase, const uint8_t * readBase, uint32_t width, uint32_t height,
+    uint32_t rowbytes, bool isNewFrame)
 {
 	const char * lines[FPS_OSD_LINES] = { fpsOsdText, cpuOsdTotal, cpuOsdTop1, cpuOsdTop2 };
 	uint32_t x0 = FPS_OSD_X, y0 = FPS_OSD_Y;
-	uint32_t maxlen = 0, boxw;
+	uint32_t maxlen = 0, boxw, prevw;
 	int i;
 
-	if (base == NULL || width < x0 + FPS_OSD_BOX_W || height < y0 + FPS_OSD_AREA_H ||
+	if (writeBase == NULL) {
+		if (!fpsOsdSavedValid || fpsOsdLastBase == NULL) {
+			return;
+		}
+		writeBase = fpsOsdLastBase;
+		readBase = NULL;
+		width = fpsOsdLastW;
+		height = fpsOsdLastH;
+		rowbytes = fpsOsdLastRowBytes;
+		isNewFrame = false;
+	}
+	if (width < x0 + FPS_OSD_BOX_W || height < y0 + FPS_OSD_AREA_H ||
 	    rowbytes < (x0 + FPS_OSD_BOX_W) * 4) {
+		return;
+	}
+	if (isNewFrame || !fpsOsdSavedValid || fpsOsdLastBase != writeBase) {
+		const uint8_t * srcBase = readBase != NULL ? readBase : writeBase;
+		for (uint32_t y = 0; y < FPS_OSD_AREA_H; y++) {
+			const uint32_t * srow = (const uint32_t *)(srcBase + (size_t)(y0 + y) * rowbytes) + x0;
+			memcpy(&fpsOsdSaved[y * FPS_OSD_BOX_W], srow, FPS_OSD_BOX_W * sizeof(uint32_t));
+		}
+		fpsOsdSavedValid = true;
+		fpsOsdLastBase = writeBase;
+		fpsOsdLastW = width;
+		fpsOsdLastH = height;
+		fpsOsdLastRowBytes = rowbytes;
+		if (isNewFrame) {
+			fpsOsdLastBoxW = 0;
+		}
+	}
+	if (!hakios_fps_osd_visible) {
 		return;
 	}
 	for (i = 0; i < FPS_OSD_LINES; i++) {
@@ -422,24 +524,46 @@ fpsOsdDraw(uint8_t * base, uint32_t width, uint32_t height, uint32_t rowbytes)
 			maxlen = (uint32_t) n;
 		}
 	}
+	if (maxlen == 0) {
+		maxlen = 6;
+	}
 	if (maxlen > FPS_OSD_COLS) {
 		maxlen = FPS_OSD_COLS;
 	}
-	boxw = maxlen * FPS_OSD_STEP + 4;
-	if (boxw < fpsOsdEraseW) {
-		boxw = fpsOsdEraseW;
+	boxw = maxlen * FPS_OSD_STEP - (FPS_OSD_STEP - FPS_OSD_CHAR_W) + 2 * FPS_OSD_PAD_X;
+	if (boxw > FPS_OSD_BOX_W) {
+		boxw = FPS_OSD_BOX_W;
 	}
-	fpsOsdEraseW = boxw;
-	/* the black ground (two pixels of margin) over all four lines, so the next frame's text never leaves old pixels */
+	prevw = fpsOsdLastBoxW;
+	fpsOsdLastBoxW = boxw;
+
+	/* Semi-transparent dark rounded pill (~35% black overlay, 65% original picture) */
 	for (uint32_t y = 0; y < FPS_OSD_AREA_H; y++) {
-		uint32_t * row = (uint32_t *) (base + (size_t) (y0 - 2 + y) * rowbytes) + (x0 - 2);
+		uint32_t * row = (uint32_t *)(writeBase + (size_t)(y0 + y) * rowbytes) + x0;
+		const uint32_t * bgRow = &fpsOsdSaved[y * FPS_OSD_BOX_W];
 
 		for (uint32_t x = 0; x < boxw; x++) {
-			row[x] = 0xFF000000u;
+			uint32_t bg = bgRow[x];
+			uint32_t cov = fpsOsdCornerCov(x, y, boxw, FPS_OSD_AREA_H);
+			if (cov == 0u) {
+				row[x] = bg;
+			} else {
+				uint32_t keep = 256u - ((90u * cov) >> 8);
+				uint32_t r = (((bg >> 16) & 0xFFu) * keep) >> 8;
+				uint32_t g = (((bg >> 8) & 0xFFu) * keep) >> 8;
+				uint32_t b = ((bg & 0xFFu) * keep) >> 8;
+				row[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+			}
+		}
+		if (prevw > boxw) {
+			uint32_t tail = prevw > FPS_OSD_BOX_W ? FPS_OSD_BOX_W : prevw;
+			for (uint32_t x = boxw; x < tail; x++) {
+				row[x] = bgRow[x];
+			}
 		}
 	}
 	for (i = 0; i < FPS_OSD_LINES; i++) {
-		fpsOsdDrawLine(base, width, rowbytes, y0 + (uint32_t) i * FPS_OSD_LINE_H, lines[i]);
+		fpsOsdDrawLine(writeBase, width, rowbytes, y0 + FPS_OSD_PAD_Y + (uint32_t) i * FPS_OSD_LINE_H, lines[i]);
 	}
 	__asm__ volatile ("dsb sy" ::: "memory");
 }
@@ -3527,7 +3651,7 @@ IOMobileFramebuffer::osdTimer(void)
 			rb = fRowBytes;
 		}
 		if (base != NULL) {
-			fpsOsdDraw(base, w, h, rb);
+			fpsOsdDraw(base, NULL, w, h, rb, false);
 		}
 	}
 	IOLockUnlock(fLock);
@@ -3577,7 +3701,7 @@ IOMobileFramebuffer::drawLayers(const uint8_t * swap, MiniIOSurface ** surfaces)
 		memcpy(dst, swap + SWAP_DEST(layer), sizeof(dst));
 		drawLayer(s, src, dst);
 	}
-	fpsOsdDraw(fBase, fPanelWidth, fPanelHeight, fRowBytes);
+	fpsOsdDraw(fBase, fBase, fPanelWidth, fPanelHeight, fRowBytes, true);
 }
 
 /*
@@ -4202,7 +4326,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 
 		if (osd != NULL) {
 			fpsOsdTick();
-			fpsOsdDraw(osd->pixels(), osd->info.width, osd->info.height, osd->info.bytesPerRow);
+			fpsOsdDraw(osd->pixels(), osd->readPixels(), osd->info.width, osd->info.height, osd->info.bytesPerRow, true);
 			osdOnSurface = true;
 		}
 	}
@@ -4218,7 +4342,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	IOLockLock(fLock);
 	if (!osdOnSurface) {
 		fpsOsdTick();
-		fpsOsdDraw(fBase, fPanelWidth, fPanelHeight, fRowBytes);
+		fpsOsdDraw(fBase, fBase, fPanelWidth, fPanelHeight, fRowBytes, true);
 	}
 	drawn = mach_absolute_time();
 	if (fShadow != NULL) {
