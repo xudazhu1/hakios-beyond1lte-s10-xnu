@@ -116,8 +116,8 @@ hakios_fps_overlay_redraw(void)
 #define CPU_OSD_PERIOD_NS NSEC_PER_SEC
 #define CPU_OSD_MAX_PROCS 512
 
-/* 5x7 ASCII 0x20..0x7e, one byte a column, bit 0 the top row (the classic 5x7 font the FPS digits came from) */
-static const uint8_t fpsOsdFont[95][5] = {
+/* 5x7 ASCII 0x20..0x7f (0x7f = degree symbol), one byte a column, bit 0 the top row */
+static const uint8_t fpsOsdFont[96][5] = {
 	{0x00, 0x00, 0x00, 0x00, 0x00}, /*   */
 	{0x00, 0x00, 0x5F, 0x00, 0x00}, /* ! */
 	{0x00, 0x07, 0x00, 0x07, 0x00}, /* " */
@@ -213,6 +213,7 @@ static const uint8_t fpsOsdFont[95][5] = {
 	{0x00, 0x00, 0x7F, 0x00, 0x00}, /* | */
 	{0x00, 0x41, 0x36, 0x08, 0x00}, /* } */
 	{0x08, 0x04, 0x08, 0x10, 0x08}, /* ~ */
+	{0x06, 0x09, 0x09, 0x06, 0x00}, /* 0x7f: degree symbol */
 };
 
 struct cpuOsdSample {
@@ -240,7 +241,7 @@ fpsOsdGlyph(char c)
 {
 	unsigned char u = (unsigned char) c;
 
-	if (u < 0x20 || u > 0x7e) {
+	if (u < 0x20 || u > 0x7f) {
 		return NULL;
 	}
 	return fpsOsdFont[u - 0x20];
@@ -367,6 +368,9 @@ cpuOsdUpdate(uint64_t now)
 #ifdef EXYNOS_CMU_CPUCL2_PA
 	{
 		static volatile uint32_t * pll_big, * pll_mid, * pll_lit, * apll_lit, * mux_lit;
+		static vm_offset_t tmu_va;
+		static uint16_t tmu_err1[12], tmu_err2[12];
+		static uint8_t tmu_two_pt;
 		static bool pll_mapped;
 		if (!pll_mapped) {
 			pll_mapped = true;
@@ -380,6 +384,43 @@ cpuOsdUpdate(uint64_t now)
 				apll_lit = (volatile uint32_t *)(b0 + EXYNOS_APLL_CPUCL0_OFF);
 				mux_lit = (volatile uint32_t *)(b0 + EXYNOS_MUX_PLL_CPUCL0_OFF);
 			}
+#ifdef EXYNOS_TMU_TOP_PA
+			vm_offset_t peris = ml_io_map(EXYNOS_CMU_PERIS_PA, 0x3000UL);
+			bool tmu_clk_ok = true;
+			if (peris != 0) {
+				volatile uint32_t * gate = (volatile uint32_t *)(peris + EXYNOS_CMU_PERIS_TMU_TOP_GATE);
+				uint32_t g = *gate;
+				/* MANUAL (bit 20) == 1 && CG_VAL (bit 21) == 0 means forced clock-gated */
+				if ((g & (1u << 20)) != 0 && (g & (1u << 21)) == 0) {
+					*gate = g | (1u << 21);
+					__asm__ volatile ("dsb sy" ::: "memory");
+					g = *gate;
+					if ((g & (1u << 21)) == 0) {
+						tmu_clk_ok = false;
+					}
+				}
+			}
+			if (tmu_clk_ok) {
+				tmu_va = ml_io_map(EXYNOS_TMU_TOP_PA, 0x1000UL);
+				if (tmu_va != 0) {
+					uint32_t t0 = *(volatile uint32_t *)(tmu_va + 0u);
+					tmu_two_pt = (uint8_t)((t0 >> 23) & 1u);
+					for (unsigned s = 0; s < 12; s++) {
+						uint32_t ti = *(volatile uint32_t *)(tmu_va + s * 4u);
+						uint16_t e1 = (uint16_t)(ti & 0x1FFu);
+						uint16_t e2 = (uint16_t)((ti >> 9) & 0x1FFu);
+						if (e1 == 0) e1 = 55u;
+						tmu_err1[s] = e1;
+						tmu_err2[s] = e2;
+					}
+					volatile uint32_t * ctrl = (volatile uint32_t *)(tmu_va + EXYNOS_TMU_9820_CONTROL);
+					if (((*ctrl) & 1u) == 0) {
+						*ctrl = (*ctrl) | 1u;
+						__asm__ volatile ("dsb sy" ::: "memory");
+					}
+				}
+			}
+#endif
 		}
 		auto decode_pll_mhz = [](volatile uint32_t * reg) -> uint32_t {
 			if (reg == NULL) return 0;
@@ -392,6 +433,34 @@ cpuOsdUpdate(uint64_t now)
 			}
 			return 0;
 		};
+		auto read_tmu_max_c = [](uint32_t mask) -> int {
+#ifdef EXYNOS_TMU_TOP_PA
+			if (tmu_va == 0) return -999;
+			int best = -999;
+			for (unsigned s = 0; s < 12; s++) {
+				if ((mask & (1u << s)) == 0) continue;
+				uint32_t off = EXYNOS_TMU_9820_CURRENT_TEMP1_0 + (s / 2u) * 4u;
+				uint32_t sh = (s % 2u) * 16u;
+				uint32_t code = (*(volatile uint32_t *)(tmu_va + off) >> sh) & 0x1FFu;
+				if (code == 0 || code == 0x1FFu) continue;
+				int e1 = (int)tmu_err1[s];
+				int e2 = (int)tmu_err2[s];
+				int temp;
+				if (tmu_two_pt && e2 > e1) {
+					temp = ((int)code - e1) * (85 - 25) / (e2 - e1) + 25;
+				} else {
+					temp = (int)code - e1 + 25;
+				}
+				if (temp >= -20 && temp <= 135 && temp > best) {
+					best = temp;
+				}
+			}
+			return best;
+#else
+			(void)mask;
+			return -999;
+#endif
+		};
 		uint32_t mhz_big = decode_pll_mhz(pll_big);
 		uint32_t mhz_mid = decode_pll_mhz(pll_mid);
 		uint32_t mhz_lit = 0;
@@ -402,15 +471,22 @@ cpuOsdUpdate(uint64_t now)
 			mhz_lit = decode_pll_mhz(pll_lit);
 			if (mhz_lit == 0) mhz_lit = decode_pll_mhz(apll_lit);
 		}
-		struct { uint32_t mhz; const char * tag; char * dst; size_t dstsz; } clusters[3] = {
-			{ mhz_big, "BIG", cpuOsdFreqBig, sizeof(cpuOsdFreqBig) },
-			{ mhz_mid, "MID", cpuOsdFreqMid, sizeof(cpuOsdFreqMid) },
-			{ mhz_lit, "LIT", cpuOsdFreqLit, sizeof(cpuOsdFreqLit) },
+		int temp_big = read_tmu_max_c(EXYNOS_TMU_9820_BIG_MASK);
+		int temp_mid = read_tmu_max_c(EXYNOS_TMU_9820_MID_MASK);
+		int temp_lit = read_tmu_max_c(EXYNOS_TMU_9820_LIT_MASK);
+		struct { uint32_t mhz; int temp; const char * tag; char * dst; size_t dstsz; } clusters[3] = {
+			{ mhz_big, temp_big, "BIG", cpuOsdFreqBig, sizeof(cpuOsdFreqBig) },
+			{ mhz_mid, temp_mid, "MID", cpuOsdFreqMid, sizeof(cpuOsdFreqMid) },
+			{ mhz_lit, temp_lit, "LIT", cpuOsdFreqLit, sizeof(cpuOsdFreqLit) },
 		};
 		for (int c = 0; c < 3; c++) {
 			char fbuf[24];
-			if (clusters[c].mhz > 0) {
-				snprintf(fbuf, sizeof(fbuf), "%s %u MHz", clusters[c].tag, clusters[c].mhz);
+			if (clusters[c].mhz > 0 && clusters[c].temp > -900) {
+				snprintf(fbuf, sizeof(fbuf), "%s %uMHz %d\x7f" "C", clusters[c].tag, clusters[c].mhz, clusters[c].temp);
+			} else if (clusters[c].mhz > 0) {
+				snprintf(fbuf, sizeof(fbuf), "%s %uMHz --", clusters[c].tag, clusters[c].mhz);
+			} else if (clusters[c].temp > -900) {
+				snprintf(fbuf, sizeof(fbuf), "%s -- %d\x7f" "C", clusters[c].tag, clusters[c].temp);
 			} else {
 				snprintf(fbuf, sizeof(fbuf), "%s --", clusters[c].tag);
 			}
