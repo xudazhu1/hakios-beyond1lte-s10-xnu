@@ -366,36 +366,51 @@ cpuOsdUpdate(uint64_t now)
 	}
 #ifdef EXYNOS_CMU_CPUCL2_PA
 	{
-		static volatile uint32_t * pll_big, * pll_mid, * pll_lit;
+		static volatile uint32_t * pll_big, * pll_mid, * pll_lit, * apll_lit, * mux_lit;
 		static bool pll_mapped;
 		if (!pll_mapped) {
 			pll_mapped = true;
 			vm_offset_t b2 = ml_io_map(EXYNOS_CMU_CPUCL2_PA, 0x1000UL);
 			vm_offset_t b1 = ml_io_map(EXYNOS_CMU_CPUCL1_PA, 0x1000UL);
-			vm_offset_t b0 = ml_io_map(EXYNOS_CMU_CPUCL0_PA, 0x1000UL);
+			vm_offset_t b0 = ml_io_map(EXYNOS_CMU_CPUCL0_PA, 0x2000UL);
 			if (b2 != 0) pll_big = (volatile uint32_t *)(b2 + EXYNOS_PLL_CPUCL2_OFF);
 			if (b1 != 0) pll_mid = (volatile uint32_t *)(b1 + EXYNOS_PLL_CPUCL1_OFF);
-			if (b0 != 0) pll_lit = (volatile uint32_t *)(b0 + EXYNOS_PLL_CPUCL0_OFF);
+			if (b0 != 0) {
+				pll_lit = (volatile uint32_t *)(b0 + EXYNOS_PLL_CPUCL0_OFF);
+				apll_lit = (volatile uint32_t *)(b0 + EXYNOS_APLL_CPUCL0_OFF);
+				mux_lit = (volatile uint32_t *)(b0 + EXYNOS_MUX_PLL_CPUCL0_OFF);
+			}
 		}
-		struct { volatile uint32_t * reg; const char * tag; char * dst; size_t dstsz; } clusters[3] = {
-			{ pll_big, "BIG", cpuOsdFreqBig, sizeof(cpuOsdFreqBig) },
-			{ pll_mid, "MID", cpuOsdFreqMid, sizeof(cpuOsdFreqMid) },
-			{ pll_lit, "LIT", cpuOsdFreqLit, sizeof(cpuOsdFreqLit) },
+		auto decode_pll_mhz = [](volatile uint32_t * reg) -> uint32_t {
+			if (reg == NULL) return 0;
+			uint32_t con0 = *reg;
+			uint32_t m = (con0 >> 16) & 0x3FFu;
+			uint32_t p = (con0 >> 8) & 0x3Fu;
+			uint32_t s = con0 & 0x7u;
+			if (p > 0 && m > 0) {
+				return (uint32_t)((26ULL * m) / ((uint64_t)p << s));
+			}
+			return 0;
+		};
+		uint32_t mhz_big = decode_pll_mhz(pll_big);
+		uint32_t mhz_mid = decode_pll_mhz(pll_mid);
+		uint32_t mhz_lit = 0;
+		if (mux_lit != NULL && ((*mux_lit) & 1u) != 0) {
+			mhz_lit = decode_pll_mhz(apll_lit);
+			if (mhz_lit == 0) mhz_lit = decode_pll_mhz(pll_lit);
+		} else {
+			mhz_lit = decode_pll_mhz(pll_lit);
+			if (mhz_lit == 0) mhz_lit = decode_pll_mhz(apll_lit);
+		}
+		struct { uint32_t mhz; const char * tag; char * dst; size_t dstsz; } clusters[3] = {
+			{ mhz_big, "BIG", cpuOsdFreqBig, sizeof(cpuOsdFreqBig) },
+			{ mhz_mid, "MID", cpuOsdFreqMid, sizeof(cpuOsdFreqMid) },
+			{ mhz_lit, "LIT", cpuOsdFreqLit, sizeof(cpuOsdFreqLit) },
 		};
 		for (int c = 0; c < 3; c++) {
 			char fbuf[24];
-			uint32_t mhz = 0;
-			if (clusters[c].reg != NULL) {
-				uint32_t con0 = *clusters[c].reg;
-				uint32_t m = (con0 >> 16) & 0x3FFu;
-				uint32_t p = (con0 >> 8) & 0x3Fu;
-				uint32_t s = con0 & 0x7u;
-				if (p > 0 && m > 0) {
-					mhz = (uint32_t)((26ULL * m) / ((uint64_t)p << s));
-				}
-			}
-			if (mhz > 0) {
-				snprintf(fbuf, sizeof(fbuf), "%s %u MHz", clusters[c].tag, mhz);
+			if (clusters[c].mhz > 0) {
+				snprintf(fbuf, sizeof(fbuf), "%s %u MHz", clusters[c].tag, clusters[c].mhz);
 			} else {
 				snprintf(fbuf, sizeof(fbuf), "%s --", clusters[c].tag);
 			}
