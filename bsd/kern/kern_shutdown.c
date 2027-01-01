@@ -179,6 +179,7 @@ extern void hakios_adreno_stop(void);
 extern void hakios_wifi_stop(void);
 extern void hakios_adsp_stop(void);
 extern void hakios_mpss_stop(void);
+extern void hakios_shannon_stop(void);
 extern int sync_internal(void);
 
 static int
@@ -207,6 +208,7 @@ hakios_s10_fast_end(int howto)
 	hakios_wifi_stop();
 	hakios_adsp_stop();
 	hakios_mpss_stop();
+	hakios_shannon_stop();
 	hakios_exynos_halt_off((howto & RB_HALT) ? FALSE : TRUE);
 }
 #endif
