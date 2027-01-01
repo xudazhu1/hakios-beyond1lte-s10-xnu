@@ -644,8 +644,8 @@ static uint8_t  gFBCalls[128];          /* how many calls of each selector were 
 #define kFBDotsPerInch          458
 #define kFBNativePointsWide     375                     /* the iPhone's own width; narrower cuts the keyboard off */
 
-static TUNABLE(uint32_t, gFBWidth, "fbwidth", 0);
-static TUNABLE(uint32_t, gFBHeight, "fbheight", 0);
+static TUNABLE(uint32_t, gFBWidth, "fbwidth", 828);
+static TUNABLE(uint32_t, gFBHeight, "fbheight", 1792);
 static TUNABLE(uint32_t, gFBNative, "fb_native", 1);
 /*
  * Boot-arg fbscale=2: the same points (375 x 812, or fb_native's) drawn at two pixels a point instead of
@@ -655,7 +655,7 @@ static TUNABLE(uint32_t, gFBNative, "fb_native", 1);
 #define kFBPointsWide           375
 #define kFBPointsHigh           812
 #define kFBDefaultScale         3
-static TUNABLE(uint32_t, gFBScale, "fbscale", 0);
+static TUNABLE(uint32_t, gFBScale, "fbscale", 2);
 /*
  * Boot-arg fbsubtype=N with fbscale and fbwidth/fbheight: a screen of another iPhone's class -- its pixels (fbwidth x
  * fbheight, as given, not 375 x 812 points at fbscale), its scale and its artwork-device-subtype (the device tree's
@@ -664,7 +664,7 @@ static TUNABLE(uint32_t, gFBScale, "fbscale", 0);
  * provider ... rdar://45025538", a red bar), and PosterBoard drew no wallpaper there (2 November). fbwidth=828
  * fbheight=1792 fbscale=2 fbsubtype=1792 is the iPhone XR's: 1.85 times fewer pixels than this one's to draw.
  */
-static TUNABLE(uint32_t, gFBSubtype, "fbsubtype", 0);
+static TUNABLE(uint32_t, gFBSubtype, "fbsubtype", 1792);
 /* Boot-arg fbtrace=N: log the first N calls of every selector (default 3). */
 static TUNABLE(uint32_t, gFBTrace, "fbtrace", 3);
 
@@ -1366,8 +1366,9 @@ IOMobileFramebuffer::chooseDisplaySize(void)
 		fHeight = points * kFBDefaultScale;
 		fNative = true;
 	}
-	fPointsWide = fWidth / kFBDefaultScale;
-	fPointsHigh = fHeight / kFBDefaultScale;
+	uint32_t effScale = (gFBSubtype != 0 && gFBScale != 0) ? gFBScale : kFBDefaultScale;
+	fPointsWide = fWidth / effScale;
+	fPointsHigh = fHeight / effScale;
 	if (fPointsWide == 0 || fPointsHigh == 0) {
 		fPointsWide = kFBPointsWide;
 		fPointsHigh = kFBPointsHigh;
