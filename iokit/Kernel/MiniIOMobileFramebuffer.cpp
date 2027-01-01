@@ -4498,7 +4498,11 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 		if (args->scalarOutputCount < 1) {
 			return kIOReturnBadArgument;
 		}
-		out[0] = kFBDotsPerInch * fOwner->fWidth / (fOwner->fPointsWide * kFBDefaultScale);
+		if (gFBSubtype == 1792) {
+			out[0] = 326;                   /* iPhone XR / 11 Liquid Retina native PPI */
+		} else {
+			out[0] = kFBDotsPerInch * fOwner->fWidth / (fOwner->fPointsWide * kFBDefaultScale);
+		}
 		args->scalarOutputCount = 1;
 		return kIOReturnSuccess;
 
