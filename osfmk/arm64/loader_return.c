@@ -57,6 +57,7 @@ extern void hakios_bcm4361_bt_quiesce(void);  /* drivers/bluetooth/bcm4361/hakio
 extern void hakios_adsp_stop(void);
 extern void hakios_adsp_quiesce(void);
 extern void hakios_mpss_stop(void);
+extern void hakios_shannon_stop(void);
 extern void hakios_mpss_quiesce(void);
 extern void hakios_ddr_quiesce(void);
 extern void hakios_haptic_quiesce(void);
@@ -773,6 +774,7 @@ loader_return_timer(__unused thread_call_param_t p0, __unused thread_call_param_
 		hakios_wifi_stop();            /* and the Wi-Fi DSP, if it runs, shut down */
 		hakios_adsp_stop();            /* and the audio DSP */
 		hakios_mpss_stop();            /* and the modem */
+		hakios_shannon_stop();         /* Exynos Shannon CP graceful LPM/Detach */
 	}
 	if (PE_parse_boot_argn("return_cpu", &cpu, sizeof(cpu)) && cpu <= (uint32_t)ml_get_max_cpu_number() &&
 	    cpu_xcall((int)cpu, loader_return_test, (void *)(uintptr_t)(as_panic ? 2 : 1)) == KERN_SUCCESS) {
