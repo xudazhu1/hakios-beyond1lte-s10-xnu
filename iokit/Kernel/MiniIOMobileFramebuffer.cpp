@@ -60,6 +60,7 @@ extern "C" void scion_splash_end(void);    /* the boot screen (splash=1) is over
 extern "C" void hakios_display_power(int on);   /* GenericARMPE.cpp (patch 1517) */
 extern "C" int hakios_task_cur_cpu(task_t task); /* osfmk/kern/sched_prim.c (gl1345) */
 extern "C" void hakios_set_fb_rt_thread(thread_t th); /* osfmk/kern/sched_prim.c (gl1365) */
+extern "C" int hakios_acpm_dvfs_get(uint32_t index, uint32_t * khz) __attribute__((weak));
 
 /*
  * (hakios) bsd/dev/hakios.battery.c's kern.hakios.fps_visible calls this when the display goes dark, to wipe the
@@ -105,7 +106,7 @@ hakios_fps_overlay_redraw(void)
 #define FPS_OSD_Y       96
 #define FPS_OSD_COLS    22
 #define FPS_OSD_BOX_W   (FPS_OSD_COLS * FPS_OSD_STEP - (FPS_OSD_STEP - FPS_OSD_CHAR_W) + 2 * FPS_OSD_PAD_X)
-#define FPS_OSD_LINES   4
+#define FPS_OSD_LINES   7
 #define FPS_OSD_AREA_H  ((FPS_OSD_LINES - 1) * FPS_OSD_LINE_H + 7 * FPS_OSD_SCALE + 2 * FPS_OSD_PAD_Y)
 #define CPU_OSD_PERIOD_NS NSEC_PER_SEC
 #define CPU_OSD_MAX_PROCS 512
@@ -222,6 +223,9 @@ static char fpsOsdText[16] = "FPS --";
 static char cpuOsdTotal[16] = "CPU --";
 static char cpuOsdTop1[32];
 static char cpuOsdTop2[32];
+static char cpuOsdFreqBig[24] = "BIG --";
+static char cpuOsdFreqMid[24] = "MID --";
+static char cpuOsdFreqLit[24] = "LIT --";
 static struct cpuOsdSample cpuOsdPrev[CPU_OSD_MAX_PROCS];
 static int cpuOsdPrevCount;
 static uint64_t cpuOsdWindow;
@@ -355,6 +359,40 @@ cpuOsdUpdate(uint64_t now)
 			changed = true;
 		}
 	}
+	if (hakios_acpm_dvfs_get != NULL) {
+		uint32_t khz = 0;
+		char fbuf[24];
+		/* Exynos 9820 acpm_dvfs_exynos9820.h: cpucl0 (LIT)=2, cpucl1 (MID)=3, cpucl2 (BIG)=4 */
+		if (hakios_acpm_dvfs_get(4, &khz) == 0 && khz > 0) {
+			snprintf(fbuf, sizeof(fbuf), "BIG %u MHz", (khz + 500) / 1000);
+		} else {
+			snprintf(fbuf, sizeof(fbuf), "BIG --");
+		}
+		if (strcmp(fbuf, cpuOsdFreqBig) != 0) {
+			snprintf(cpuOsdFreqBig, sizeof(cpuOsdFreqBig), "%s", fbuf);
+			changed = true;
+		}
+		khz = 0;
+		if (hakios_acpm_dvfs_get(3, &khz) == 0 && khz > 0) {
+			snprintf(fbuf, sizeof(fbuf), "MID %u MHz", (khz + 500) / 1000);
+		} else {
+			snprintf(fbuf, sizeof(fbuf), "MID --");
+		}
+		if (strcmp(fbuf, cpuOsdFreqMid) != 0) {
+			snprintf(cpuOsdFreqMid, sizeof(cpuOsdFreqMid), "%s", fbuf);
+			changed = true;
+		}
+		khz = 0;
+		if (hakios_acpm_dvfs_get(2, &khz) == 0 && khz > 0) {
+			snprintf(fbuf, sizeof(fbuf), "LIT %u MHz", (khz + 500) / 1000);
+		} else {
+			snprintf(fbuf, sizeof(fbuf), "LIT --");
+		}
+		if (strcmp(fbuf, cpuOsdFreqLit) != 0) {
+			snprintf(cpuOsdFreqLit, sizeof(cpuOsdFreqLit), "%s", fbuf);
+			changed = true;
+		}
+	}
 	cpuOsdWindow = now;
 	return changed;
 }
@@ -479,7 +517,10 @@ static void
 fpsOsdDraw(uint8_t * writeBase, const uint8_t * readBase, uint32_t width, uint32_t height,
     uint32_t rowbytes, bool isNewFrame)
 {
-	const char * lines[FPS_OSD_LINES] = { fpsOsdText, cpuOsdTotal, cpuOsdTop1, cpuOsdTop2 };
+	const char * lines[FPS_OSD_LINES] = {
+		fpsOsdText, cpuOsdTotal, cpuOsdTop1, cpuOsdTop2,
+		cpuOsdFreqBig, cpuOsdFreqMid, cpuOsdFreqLit
+	};
 	uint32_t x0 = FPS_OSD_X, y0 = FPS_OSD_Y;
 	uint32_t maxlen = 0, boxw, prevw;
 	int i;
