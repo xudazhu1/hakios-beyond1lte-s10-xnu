@@ -60,7 +60,12 @@ extern "C" void scion_splash_end(void);    /* the boot screen (splash=1) is over
 extern "C" void hakios_display_power(int on);   /* GenericARMPE.cpp (patch 1517) */
 extern "C" int hakios_task_cur_cpu(task_t task); /* osfmk/kern/sched_prim.c (gl1345) */
 extern "C" void hakios_set_fb_rt_thread(thread_t th); /* osfmk/kern/sched_prim.c (gl1365) */
-extern "C" int hakios_acpm_dvfs_get(uint32_t index, uint32_t * khz) __attribute__((weak));
+extern "C" vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+#if defined(__has_include)
+#if __has_include("../../bsd/sys/hakios.exynos9820_soc.h")
+#include "../../bsd/sys/hakios.exynos9820_soc.h"
+#endif
+#endif
 
 /*
  * (hakios) bsd/dev/hakios.battery.c's kern.hakios.fps_visible calls this when the display goes dark, to wipe the
@@ -359,40 +364,48 @@ cpuOsdUpdate(uint64_t now)
 			changed = true;
 		}
 	}
-	if (hakios_acpm_dvfs_get != NULL) {
-		uint32_t khz = 0;
-		char fbuf[24];
-		/* Exynos 9820 acpm_dvfs_exynos9820.h: cpucl0 (LIT)=2, cpucl1 (MID)=3, cpucl2 (BIG)=4 */
-		if (hakios_acpm_dvfs_get(4, &khz) == 0 && khz > 0) {
-			snprintf(fbuf, sizeof(fbuf), "BIG %u MHz", (khz + 500) / 1000);
-		} else {
-			snprintf(fbuf, sizeof(fbuf), "BIG --");
+#ifdef EXYNOS_CMU_CPUCL2_PA
+	{
+		static volatile uint32_t * pll_big, * pll_mid, * pll_lit;
+		static bool pll_mapped;
+		if (!pll_mapped) {
+			pll_mapped = true;
+			vm_offset_t b2 = ml_io_map(EXYNOS_CMU_CPUCL2_PA, 0x1000UL);
+			vm_offset_t b1 = ml_io_map(EXYNOS_CMU_CPUCL1_PA, 0x1000UL);
+			vm_offset_t b0 = ml_io_map(EXYNOS_CMU_CPUCL0_PA, 0x1000UL);
+			if (b2 != 0) pll_big = (volatile uint32_t *)(b2 + EXYNOS_PLL_CPUCL2_OFF);
+			if (b1 != 0) pll_mid = (volatile uint32_t *)(b1 + EXYNOS_PLL_CPUCL1_OFF);
+			if (b0 != 0) pll_lit = (volatile uint32_t *)(b0 + EXYNOS_PLL_CPUCL0_OFF);
 		}
-		if (strcmp(fbuf, cpuOsdFreqBig) != 0) {
-			snprintf(cpuOsdFreqBig, sizeof(cpuOsdFreqBig), "%s", fbuf);
-			changed = true;
-		}
-		khz = 0;
-		if (hakios_acpm_dvfs_get(3, &khz) == 0 && khz > 0) {
-			snprintf(fbuf, sizeof(fbuf), "MID %u MHz", (khz + 500) / 1000);
-		} else {
-			snprintf(fbuf, sizeof(fbuf), "MID --");
-		}
-		if (strcmp(fbuf, cpuOsdFreqMid) != 0) {
-			snprintf(cpuOsdFreqMid, sizeof(cpuOsdFreqMid), "%s", fbuf);
-			changed = true;
-		}
-		khz = 0;
-		if (hakios_acpm_dvfs_get(2, &khz) == 0 && khz > 0) {
-			snprintf(fbuf, sizeof(fbuf), "LIT %u MHz", (khz + 500) / 1000);
-		} else {
-			snprintf(fbuf, sizeof(fbuf), "LIT --");
-		}
-		if (strcmp(fbuf, cpuOsdFreqLit) != 0) {
-			snprintf(cpuOsdFreqLit, sizeof(cpuOsdFreqLit), "%s", fbuf);
-			changed = true;
+		struct { volatile uint32_t * reg; const char * tag; char * dst; size_t dstsz; } clusters[3] = {
+			{ pll_big, "BIG", cpuOsdFreqBig, sizeof(cpuOsdFreqBig) },
+			{ pll_mid, "MID", cpuOsdFreqMid, sizeof(cpuOsdFreqMid) },
+			{ pll_lit, "LIT", cpuOsdFreqLit, sizeof(cpuOsdFreqLit) },
+		};
+		for (int c = 0; c < 3; c++) {
+			char fbuf[24];
+			uint32_t mhz = 0;
+			if (clusters[c].reg != NULL) {
+				uint32_t con0 = *clusters[c].reg;
+				uint32_t m = (con0 >> 16) & 0x3FFu;
+				uint32_t p = (con0 >> 8) & 0x3Fu;
+				uint32_t s = con0 & 0x7u;
+				if (p > 0 && m > 0) {
+					mhz = (uint32_t)((26ULL * m) / ((uint64_t)p << s));
+				}
+			}
+			if (mhz > 0) {
+				snprintf(fbuf, sizeof(fbuf), "%s %u MHz", clusters[c].tag, mhz);
+			} else {
+				snprintf(fbuf, sizeof(fbuf), "%s --", clusters[c].tag);
+			}
+			if (strcmp(fbuf, clusters[c].dst) != 0) {
+				snprintf(clusters[c].dst, clusters[c].dstsz, "%s", fbuf);
+				changed = true;
+			}
 		}
 	}
+#endif
 	cpuOsdWindow = now;
 	return changed;
 }
